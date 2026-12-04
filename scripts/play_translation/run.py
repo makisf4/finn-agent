@@ -42,6 +42,9 @@ class JobRecord:
         fields = {**previous, **changes, "updated": time.time()}
         # Keep a short progress label; scripts and document text stay in the job folder.
         fields["message"] = " ".join(str(fields["message"]).split())[:500]
+        recent = previous.get("recentMessages", [])
+        if fields["message"] and (not recent or recent[-1] != fields["message"]):
+            fields["recentMessages"] = (recent + [fields["message"]])[-80:]
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.directory,
                                          prefix=".update-", delete=False) as f:
             pending = Path(f.name)
@@ -97,7 +100,8 @@ def main():
     try:
         work = job / "input"
         work.mkdir()
-        print("Extracting the source text…", flush=True)
+        if args.file:
+            print("Extracting the source text…", flush=True)
         def report_capture(**fields):
             record.update(**fields)
             print(fields["message"], flush=True)

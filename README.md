@@ -79,17 +79,17 @@ also opens the skill. It runs the signed-in Codex CLI directly and uses its Open
 connection for translation and editorial review. Extraction and OCR run on the Mac.
 The skill runs independently of the model selected in Finn's chat settings.
 
-Choose TXT, Markdown, DOCX, PDF, Pages, RTF or ODT, or enter an exact Kindle
-library title. Pages opens a private copy for export. For Kindle, use single-page
+Choose TXT, Markdown, DOCX, PDF, Pages, RTF or ODT, or enter a Kindle title.
+A unique short title such as “The River” can identify an edition with a longer library name.
+In chat, `/translate-play The River` starts the Kindle workflow. Kindle output defaults
+to Documents/Finn Translations unless you have selected another folder. Pages opens a private copy for export. For Kindle, use single-page
 view with a visible Page or Location counter and total, and keep the reader in front. macOS
 may request Accessibility and Screen Recording access. The workflow retains
 screenshots and an OCR record locally. It stops for inspection if it cannot
 establish the requested edition, page sequence, readable text or end of book.
 
-During a translation, the main Finn window shows the latest stage. Open
-**Translations** to inspect the title, capture progress, current chunk, review
-attempt and output folder. You can dismiss the translation sheet and keep the
-app running. The history also shows failed and interrupted jobs after relaunch.
+The translation workspace in the main window shows the current stage, progress log,
+stop control and output folder. You can switch back to chat while Finn works. Open the title under **Your chats** to revisit its status and output, including after relaunch.
 
 Each run creates a new folder. It contains the assembled original, a Greek Word
 document, translator's notes and a quality report. A separate Codex session

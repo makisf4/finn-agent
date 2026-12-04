@@ -239,6 +239,7 @@ import Foundation
         for (request, title) in [
             ("Μετάφρασε το θεατρικό έργο Η γέφυρα από το Kindle", "Η γέφυρα"),
             ("Translate the play Night Shift from my Kindle", "Night Shift"),
+            ("/translate-play The River", "The River"),
             ("Θέλω να μου μεταφράσεις το έργο «Πλατεία» που έχω στο Kindle", "Πλατεία"),
         ] {
             let route = PlayTranslationIntent.parse(request, selections: [])

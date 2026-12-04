@@ -206,7 +206,10 @@ def read_screen(helper, title, target, *, window=None, cache=None, invoke=None):
     def title_key(value):
         return value.casefold().replace("0", "o").strip()
     titles = {title_key(title), title_key(title.split(" (")[0])}
-    toolbar = [r["top"] for r in rows if r["top"] < .12 and title_key(r["text"]) in titles]
+    def is_title(line):
+        key = title_key(line)
+        return key in titles or re.sub(r"(?: \([^()]+\))+$", "", key) == title_key(title)
+    toolbar = [r["top"] for r in rows if r["top"] < .12 and is_title(r["text"])]
     body = []
     for row in rows:
         line = row["text"].strip()
@@ -225,7 +228,7 @@ def read_screen(helper, title, target, *, window=None, cache=None, invoke=None):
             if re.fullmatch(r"\d{1,3}\s*%", line):
                 hundred |= bool(re.fullmatch(r"100\s*%", line))
                 continue
-            if (title_key(line) in titles or line.casefold() in {"kindle", "amazon kindle"}
+            if (is_title(line) or line.casefold() in {"kindle", "amazon kindle"}
                     or any(abs(row["top"] - top) < .008 for top in toolbar)
                     or (row["top"] > .82 and row.get("left", 0) > .85
                         and re.fullmatch(r"back(?: to [\d,]+)?|to [\d,]+", line, re.I))
@@ -353,13 +356,17 @@ def capture_book(title, work, capture, advance, go_to_start, previous, *, wait=t
 def extract_kindle(title: str, work: Path, *, progress=None) -> str:
     title = title.strip()
     if not title or len(title) > 400 or any(ord(c) < 32 for c in title):
-        raise ValueError("Enter the exact Kindle book title.")
+        raise ValueError("Enter a Kindle book title.")
     work = Path(work)
     work.mkdir(parents=True, exist_ok=True)
     helper = native_helper(work)
+    if progress:
+        progress(message=f"Opening Kindle and looking for ‘{title}’…")
     run(["/usr/bin/open", "-b", KINDLE_ID])
     time.sleep(1)
     window = json.loads(run([helper, "kindle-open", title], timeout=60))["window"]
+    if progress:
+        progress(message=f"Kindle title confirmed. Finding the beginning of ‘{title}’…")
     cache = {}
     def invoke(operation):
         deadline = time.monotonic() + 90

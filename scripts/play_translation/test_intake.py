@@ -139,6 +139,15 @@ class IntakeTests(unittest.TestCase):
             self.assertEqual(intake.read_screen("helper", "Play", "output.png"),
                              (42, 640, "Curtain", False, False, "location"))
 
+    def test_short_title_excludes_full_edition_header_only_from_chrome(self):
+        state = json.dumps({"window": 2, "counters": ["Location 1 of 5"], "end": False}).encode()
+        lines = json.dumps([{"text": "THE RIVER (NHB MODERN PLAYS BOOK O)", "top": .08},
+                            {"text": "The River", "top": .4},
+                            {"text": "The River Runs", "top": .41}]).encode()
+        with patch.object(intake, "run", side_effect=[state, b"", state, lines]):
+            self.assertEqual(intake.read_screen("helper", "The River", "output.png")[2],
+                             "The River\nThe River Runs")
+
     def test_ocr_and_accessible_page_counter_must_agree(self):
         state = json.dumps({"window": 2, "counters": ["Page 1 of 5"], "end": False}).encode()
         lines = json.dumps([{"text": "ANNA", "top": .4}, {"text": "Page 3 of 5", "top": .93}]).encode()

@@ -126,10 +126,21 @@ func same(_ a: String, _ b: String) -> Bool {
         options: [.caseInsensitive, .widthInsensitive]) == .orderedSame
 }
 
+// A short request may omit trailing parenthesized edition/series metadata.
+func matchesTitle(_ candidate: String, _ requested: String) -> Bool {
+    let value = candidate.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    let request = requested.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    guard !request.isEmpty else { return false }
+    if same(value, request) { return true }
+    let base = value.replacingOccurrences(of: #"(?: \([^()]+\))+$"#, with: "", options: .regularExpression)
+    return same(base, request)
+}
+
 func titleInWindow(_ window: AXUIElement, _ title: String) -> Bool {
     let name = string(window, kAXTitleAttribute)
-    return [title, "\(title) – Kindle", "\(title) - Kindle", "Kindle — \(title)", "\(title) — Kindle",
-            "\(title) - Amazon Kindle"].contains { same(name, $0) }
+    let clean = name.replacingOccurrences(of: #"(?i)^Kindle [–—-] | [–—-] (?:Amazon )?Kindle$"#,
+                                          with: "", options: .regularExpression)
+    return matchesTitle(clean, title)
 }
 
 func press(_ element: AXUIElement) -> Bool {
@@ -172,6 +183,7 @@ func openTitle(_ title: String) throws {
         for _ in 0..<32 where !running.isActive { Thread.sleep(forTimeInterval: 0.125) }
     }
     let app = try kindle(), w = try focused(app)
+    if (try? reader(title)) != nil { return }
     if isNormal(scan(w)) { try togglePreview(app, w) }
     if titleInWindow(w, title) || (try? reader(title)) != nil { return }
     var nodes = scan(w)
@@ -181,31 +193,49 @@ func openTitle(_ title: String) throws {
         nodes = scan(try focused(app))
     }
     func openMatch(_ nodes: [AXUIElement]) throws -> Bool {
-        let exact = nodes.filter { role($0) != kAXTextFieldRole && labels($0).contains { same($0, title) } }
-        // Kindle's Mac library cards append author and reading metadata to the title.
-        let cards = nodes.filter { item in
-            guard role(item) == kAXButtonRole else { return false }
+        var matches: [(AXUIElement, String)] = []
+        for item in nodes where role(item) == kAXButtonRole {
             let values = labels(item)
-            return values.contains { value in
-                guard let separator = value.range(of: title + ", ", options: [.anchored, .caseInsensitive, .widthInsensitive]) else { return false }
-                let suffix = String(value[separator.upperBound...])
-                return suffix.range(of: #"^\d+% read,"#, options: .regularExpression) != nil ||
-                    values.contains { $0.localizedCaseInsensitiveContains("Reading is ") ||
-                                      $0.localizedCaseInsensitiveContains("Book Downloaded") }
+            for value in values {
+                // Capture title up to Kindle's reading metadata, preserving commas in the title.
+                var candidate = value.components(separatedBy: .newlines).first ?? value
+                if let marker = candidate.range(of: #", (?:(?:\d+% read|unread)(?:,|$))"#,
+                                                options: [.regularExpression, .caseInsensitive]) {
+                    candidate = String(candidate[..<marker.lowerBound])
+                } else if values.contains(where: { $0.localizedCaseInsensitiveContains("Reading is ") ||
+                                                   $0.localizedCaseInsensitiveContains("Book Downloaded") }),
+                          let separator = candidate.range(of: ", "),
+                          matchesTitle(String(candidate[..<separator.lowerBound]), title) {
+                    candidate = String(candidate[..<separator.lowerBound])
+                }
+                if matchesTitle(candidate, title) {
+                    matches.append((item, candidate))
+                    break
+                }
             }
         }
-        for item in exact + cards {
+        if matches.isEmpty {
+            matches = nodes.compactMap { node in
+                guard [kAXStaticTextRole, "AXHeading", "AXLink"].contains(role(node)),
+                      let candidate = labels(node).first(where: { matchesTitle($0, title) }) else { return nil }
+                return (node, candidate)
+            }
+        }
+        guard matches.count <= 1 else {
+            throw IntakeError("Several Kindle library entries match ‘\(title)’. Open the edition you want in Kindle and retry.")
+        }
+        for (item, candidate) in matches {
             var node = item
             for _ in 0..<4 {
                 if press(node) {
                     var revealed = false
                     for _ in 0..<30 {
                         let opened = try focused(app)
+                        if (try? reader(candidate)) != nil { return true }
                         if !revealed && isNormal(scan(opened)) {
                             try togglePreview(app, opened)
                             revealed = true
                         }
-                        if (try? reader(title)) != nil { return true }
                         Thread.sleep(forTimeInterval: 0.25)
                     }
                     throw IntakeError("Kindle opened an item but the reader did not confirm the requested title.")
@@ -230,7 +260,7 @@ func openTitle(_ title: String) throws {
             if try openMatch(scan(try focused(app))) { return }
         }
     }
-    throw IntakeError("Could not open an exact library match for ‘\(title)’. Open that edition in Kindle's reader, then retry.")
+    throw IntakeError("Could not open a library match for ‘\(title)’. Open that edition in Kindle's reader, then retry.")
 }
 
 func identifier(_ node: AXUIElement) -> String { string(node, kAXIdentifierAttribute) }
@@ -266,9 +296,11 @@ func reader(_ title: String) throws -> (NSRunningApplication, AXUIElement, [AXUI
     let app = try kindle(), w = try focused(app)
     let nodes = scan(w)
     let heading = nodes.contains { node in
-        ["AXHeading", kAXStaticTextRole].contains(role(node)) && labels(node).contains { same($0, title) }
+        ["AXHeading", kAXStaticTextRole].contains(role(node)) && labels(node).contains { matchesTitle($0, title) }
     }
-    guard titleInWindow(w, title) || (heading && nodes.contains { labels($0).contains("In-book Search") }) else {
+    let readerUI = nodes.contains { ["ReaderView", "PageLocationText", "BluePage"].contains(identifier($0)) ||
+        labels($0).contains("In-book Search") }
+    guard titleInWindow(w, title) || (readerUI && (heading || (try? visibleTitleMatches(app, w, title)) == true)) else {
         throw IntakeError("Could not verify the Kindle reader title. Show the named book and retry.")
     }
     return (app, w, nodes)
@@ -296,12 +328,38 @@ func windowID(_ app: NSRunningApplication, _ window: AXUIElement) throws -> Int 
     return id
 }
 
+// Immersive Kindle windows can expose only “Kindle” to Accessibility while
+// drawing the full book title in the page header. Inspect only that window's header.
+func visibleTitleMatches(_ app: NSRunningApplication, _ window: AXUIElement, _ title: String) throws -> Bool {
+    let id = try windowID(app, window)
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                           attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let shot = directory.appendingPathComponent("header.png")
+    let capture = Process()
+    capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+    capture.arguments = ["-x", "-o", "-l", String(id), shot.path]
+    try capture.run()
+    capture.waitUntilExit()
+    guard capture.terminationStatus == 0, app.isActive, CFEqual(window, try focused(app)),
+          let source = CGImageSourceCreateWithURL(shot as CFURL, nil),
+          let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+          let header = image.cropping(to: CGRect(x: 0, y: 0, width: image.width, height: max(1, image.height / 8))) else { return false }
+    return try recognize(header).contains { row in
+        guard let value = row["text"] as? String else { return false }
+        // Vision occasionally reads the digit in an edition suffix as the letter O.
+        return matchesTitle(value, title) || matchesTitle(value.replacingOccurrences(of: #"(?i)book O\)"#,
+                             with: "Book 0)", options: .regularExpression), title)
+    }
+}
+
 func current(_ title: String, _ bound: Int?) throws -> (NSRunningApplication, AXUIElement, [AXUIElement]) {
     let app = try kindle(), w = try focused(app)
     guard let bound, try windowID(app, w) == bound else { throw IntakeError("Kindle changed its reader window.") }
     let nodes = scan(w)
     if isReview(nodes) {
-        guard nodes.contains(where: { identifier($0) == "titleWidget-title" && labels($0).contains { same($0, title) } }) else {
+        guard nodes.contains(where: { identifier($0) == "titleWidget-title" && labels($0).contains { matchesTitle($0, title) } }) else {
             throw IntakeError("Could not confirm the requested title on the end-of-book sheet.")
         }
         return (app, w, nodes)
@@ -328,7 +386,7 @@ func preview(_ title: String, _ bound: Int?) throws -> (NSRunningApplication, AX
     if isNormal(nodes) {
         try togglePreview(app, w)
         for _ in 0..<12 {
-            if let result = try? reader(title) { return result }
+            if let result = try? reader(title), result.2.contains(where: { identifier($0) == "PageLocationText" }) { return result }
             Thread.sleep(forTimeInterval: 0.12)
         }
         throw IntakeError("The page preview did not confirm the requested title.")

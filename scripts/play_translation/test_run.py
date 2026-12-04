@@ -79,6 +79,8 @@ class RegistryTests(unittest.TestCase):
         record = read()
         self.assertEqual(record["source"], "kindle" if kindle else "file")
         self.assertEqual(record["page"], 1)
+        self.assertIn("Reading page", record["recentMessages"])
+        self.assertEqual(record["recentMessages"][-1], record["message"])
         return code, record
 
     def test_passed_file(self):

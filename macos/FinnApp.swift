@@ -1644,6 +1644,48 @@ private struct TranslationActivityView: View {
     }
 }
 
+private struct SavedTranslationView: View {
+    let record: PlayJobRecord
+    @FinnViewState<String?> private var translation = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(record.title).font(.title.weight(.semibold))
+            Text([record.source.capitalized, record.statusText, record.progressText]
+                .filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(.secondary)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let translation {
+                        Text(translation).textSelection(.enabled)
+                        DisclosureGroup("Run details") { messages }
+                    } else { messages }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if let folder = record.folder {
+                HStack {
+                    let document = folder.appendingPathComponent("translation.docx")
+                    if FileManager.default.fileExists(atPath: document.path) {
+                        Button("Open translation") { NSWorkspace.shared.open(document) }
+                    }
+                    Button("Open output folder") { NSWorkspace.shared.open(folder) }
+                }
+            }
+        }.padding(24).frame(maxWidth: 776, maxHeight: .infinity, alignment: .topLeading)
+            .frame(maxWidth: .infinity)
+        .task(id: record.folder) {
+                guard let url = record.folder?.appendingPathComponent("translation.docx") else { return }
+                let text = await Task.detached(priority: .utility) {
+                    try? NSAttributedString(url: url, options: [.documentType: NSAttributedString.DocumentType.officeOpenXML], documentAttributes: nil).string
+                }.value
+                if !Task.isCancelled { translation = text }
+            }
+    }
+
+    private var messages: some View {
+        Text((record.recentMessages ?? [record.message]).joined(separator: "\n")).textSelection(.enabled)
+    }
+}
+
 struct ContentView: View {
     @EnvironmentObject private var finn: FinnModel
     @Environment(\.colorScheme) private var colorScheme
@@ -1680,7 +1722,7 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 topBar
                 if finn.translationPresented, let id = selectedTranslationID, let record = records.first(where: { $0.id == id }) {
-                    savedTranslation(record)
+                    SavedTranslationView(record: record).id(record.id)
                 } else if finn.translationPresented {
                     PlayTranslationView(job: finn.playTranslation) { finn.translationPresented = false }
                 } else {
@@ -1730,28 +1772,6 @@ struct ContentView: View {
     private func showTranslation() {
         selectedTranslationID = nil
         finn.translationPresented = true
-    }
-
-    private func savedTranslation(_ record: PlayJobRecord) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text(record.title).font(.title.weight(.semibold))
-            Text([record.source.capitalized, record.statusText, record.progressText]
-                .filter { !$0.isEmpty }.joined(separator: " · ")).foregroundStyle(.secondary)
-            ScrollView {
-                Text((record.recentMessages ?? [record.message]).joined(separator: "\n"))
-                    .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if let folder = record.folder {
-                HStack {
-                    let document = folder.appendingPathComponent("translation.docx")
-                    if FileManager.default.fileExists(atPath: document.path) {
-                        Button("Open translation") { NSWorkspace.shared.open(document) }
-                    }
-                    Button("Open output folder") { NSWorkspace.shared.open(folder) }
-                }
-            }
-        }.padding(24).frame(maxWidth: 776, maxHeight: .infinity, alignment: .topLeading)
-            .frame(maxWidth: .infinity)
     }
 
     private func newChat() {

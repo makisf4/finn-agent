@@ -6,6 +6,7 @@ arch="${FINN_BUILD_ARCH:-$(uname -m)}"
 signing_identity="${FINN_SIGNING_IDENTITY:--}"
 notary_profile="${FINN_NOTARY_PROFILE:-}"
 public=false
+app_only=false
 package_channel="${FINN_PACKAGE_CHANNEL:-}"
 if [[ -n "$package_channel" ]] && [[ ! "$package_channel" =~ ^[A-Za-z0-9_-]+$ ]]; then
     echo "FINN_PACKAGE_CHANNEL must be a simple folder name." >&2
@@ -16,12 +17,17 @@ if [[ -n "$package_channel" ]]; then dist_dir="$dist_dir/$package_channel"; fi
 for argument in "$@"; do
     case "$argument" in
         --public) public=true ;;
+        --app-only) app_only=true ;;
         --universal) arch=universal ;;
         --arm64) arch=arm64 ;;
         --intel) arch=x86_64 ;;
-        *) echo "Usage: scripts/build-macos.sh [--arm64|--intel|--universal] [--public]" >&2; exit 2 ;;
+        *) echo "Usage: scripts/build-macos.sh [--arm64|--intel|--universal] [--public] [--app-only]" >&2; exit 2 ;;
     esac
 done
+if $app_only && $public; then
+    echo "--app-only is for local installations." >&2
+    exit 2
+fi
 if $public && { [[ "$signing_identity" == "-" ]] || [[ -z "$notary_profile" ]]; }; then
     echo "Public builds require FINN_SIGNING_IDENTITY (Developer ID Application) and FINN_NOTARY_PROFILE." >&2
     exit 2
@@ -48,8 +54,15 @@ for architecture in "${architectures[@]}"; do
         echo "Install the build target first: rustup target add $rust_target" >&2
         exit 2
     fi
-    MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release --locked --target "$rust_target"
-    cp "target/$rust_target/release/finn" "$build_dir/engine-$architecture"
+    cargo_target_dir="${CARGO_TARGET_DIR:-$PWD/target}"
+    if $app_only && [[ "$architecture" == "$(uname -m)" ]]; then
+        CARGO_PROFILE_RELEASE_STRIP="${CARGO_PROFILE_RELEASE_STRIP:-none}" \
+            MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release --locked
+        cp "$cargo_target_dir/release/finn" "$build_dir/engine-$architecture"
+    else
+        MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release --locked --target "$rust_target"
+        cp "$cargo_target_dir/$rust_target/release/finn" "$build_dir/engine-$architecture"
+    fi
     xcrun swiftc -swift-version 5 -O -parse-as-library -target "$architecture-apple-macosx13.0" \
         -module-cache-path "$build_dir/swift-cache" \
         -framework SwiftUI -framework AppKit -framework Security \
@@ -91,6 +104,12 @@ else
     distribution_status=signed-not-notarized
 fi
 codesign --verify --deep --strict --verbose=2 "$app"
+if $app_only; then
+    python3 scripts/check-macos-bundle.py "$app" --arch "$arch" --status "$distribution_status"
+    # The caller owns the temporary build tree and installs this verified bundle.
+    printf '%s\n' "$app"
+    exit 0
+fi
 version=$(/usr/libexec/PlistBuddy -c 'Print FinnReleaseVersion' "$app/Contents/Info.plist")
 suffix=""
 if ! $public; then suffix=-local; fi

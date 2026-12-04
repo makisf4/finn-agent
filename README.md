@@ -63,6 +63,8 @@ Clone this repository and open its directory. To build the macOS app with the Ru
 bash scripts/build-macos.sh
 ```
 
+For a local update, `bash scripts/build-macos.sh --app-only` builds and verifies the app and prints its bundle path.
+
 Open the built app in `dist`. Choose **Settings → Local model — This Mac**, enter your server URL and installed model ID, then select **Test & connect**. A local server must support streaming and function calls. See [local setup](docs/LOCAL_MODELS.md) for CLI configuration and examples.
 
 For cloud use, choose OpenRouter in Settings. On macOS, **Browse OpenRouter models…** searches its catalog. The connection test verifies compatibility before saving. For the CLI, set `OPENROUTER_API_KEY` in your shell and run `cargo run --release --locked`. The [desktop build instructions](desktop/README.md) cover Windows and Linux.

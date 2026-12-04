@@ -31,8 +31,6 @@ jobs:
         run: |
           xcrun swiftc -swift-version 5 -D FINN_CORE_TESTS -parse-as-library -target "$(uname -m)-apple-macosx13.0" -framework SwiftUI -framework AppKit -framework Security macos/FinnApp.swift macos/ProtocolTests.swift -o target/finn-native-tests
           target/finn-native-tests
-      - name: Test play translation with synthetic sources and a simulated Codex CLI
-        run: python3 -m unittest discover -s scripts/play_translation -p 'test_*.py'
       - name: Check packaging scripts
         run: |
           bash -n scripts/build-macos.sh

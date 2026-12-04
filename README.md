@@ -71,43 +71,6 @@ request Automation permission the first time Finn accesses Mail.
 Codex delegation is available on macOS and Linux when `codex` is installed and
 discoverable; it is intentionally unavailable on Windows.
 
-## Translate a play into Greek on macOS
-
-Choose **Translate a play** in the sidebar, select a source and an output folder,
-then start the translation. A request such as “Μετάφρασε το θεατρικό έργο στα ελληνικά”
-also opens the skill. It runs the signed-in Codex CLI directly and uses its OpenAI
-connection for translation and editorial review. Extraction and OCR run on the Mac.
-The skill runs independently of the model selected in Finn's chat settings.
-
-Choose TXT, Markdown, DOCX, PDF, Pages, RTF or ODT, or enter a Kindle title.
-A unique short title such as “The River” can identify an edition with a longer library name.
-In chat, `/translate-play The River` starts the Kindle workflow. Kindle output defaults
-to Documents/Finn Translations unless you have selected another folder. Pages opens a private copy for export. For Kindle, use single-page
-view with a visible Page or Location counter and total, and keep the reader in front. macOS
-may request Accessibility and Screen Recording access. The workflow retains
-screenshots and an OCR record locally. It stops for inspection if it cannot
-establish the requested edition, page sequence, readable text or end of book.
-
-The translation workspace in the main window shows the current stage, progress log,
-stop control and output folder. You can switch back to chat while Finn works. Open the title under **Your chats** to revisit its status and output, including after relaunch.
-
-Each run creates a new folder. It contains the assembled original, a Greek Word
-document, translator's notes and a quality report. A separate Codex session
-compares every passage with the original. A score below 95/100, a missing line,
-a misattributed speaker or a reversed meaning triggers revision. A final review
-checks consistency across the play. After three revisions of a passage, unresolved
-issues are marked for human review. The score is a model estimate of fidelity.
-
-The same standalone workflow is available in the macOS CLI:
-
-```sh
-finn translate-play --file "/path/to/play.pdf" --output "/path/to/translations"
-finn translate-play --kindle "Exact title" --output "/path/to/translations"
-```
-
-The output parent must exist. Exit code 0 means the checks passed, 3 means the
-draft is ready for human review, and 1 indicates an execution failure.
-
 ## Requirements
 
 - Desktop app: macOS 13+, Windows 11 x86-64, or Linux x86-64

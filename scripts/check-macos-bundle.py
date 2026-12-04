@@ -24,10 +24,8 @@ assert info["NSAppleEventsUsageDescription"]
 assert (app / "Contents/Resources/Finn.icns").is_file()
 assert (app / "Contents/Resources/Help.html").is_file()
 assert (app / "Contents/Resources/THIRD-PARTY-NOTICES.txt").stat().st_size > 1000
-for module in ("run.py", "intake.py", "translate.py"):
-    assert (app / "Contents/Resources/play_translation" / module).is_file()
 architectures = {}
-for executable in ["Finn", "finn-engine", "play-intake"]:
+for executable in ["Finn", "finn-engine"]:
     path = app / "Contents/MacOS" / executable
     values = subprocess.check_output(["lipo", "-archs", str(path)], text=True).split()
     expected = {"arm64", "x86_64"} if args.arch == "universal" else {args.arch}

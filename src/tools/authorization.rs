@@ -2099,7 +2099,7 @@ mod tests {
 
     #[test]
     fn authorizes_greek_invoice_mail_workflow_and_binds_only_outbound_recipient() {
-        let task = "βρες τα τιμολογια που έχουν έρθει από το sender@example.com από 01/01/2026 και σωσε τα στον καταλογο Invo_2026 στο Desktop. Επειτα βρες ποια από αυτά τα τιμολόγια είναι από την εταιρία MASKA ή ΜΑΣΚΑ και σωσε τα σε νέο καταλογο /Desktop/Invo_2026/Maska, επειτα από αυτά τα τιμολόγια βρες α)το συνολικό ποσό, β)το ποσό του ΦΠΑ και σώσε τα σε μια σύνοψη στο αρχείο synopsi.xlsx μέσα στον φάκελο /Desktop/Invo_2026/Maska, και στειλέ το synopsi.xlsx στο sender@example.com";
+        let task = "βρες τα τιμολογια που έχουν έρθει από το sender@example.com από 01/01/2026 και σωσε τα στον καταλογο Invo_2026 στο Desktop. Επειτα βρες ποια από αυτά τα τιμολόγια είναι από την εταιρία DEMO ή ΔΕΙΓΜΑ και σωσε τα σε νέο καταλογο /Desktop/Invo_2026/Demo, επειτα από αυτά τα τιμολόγια βρες α)το συνολικό ποσό, β)το ποσό του ΦΠΑ και σώσε τα σε μια σύνοψη στο αρχείο synopsi.xlsx μέσα στον φάκελο /Desktop/Invo_2026/Demo, και στειλέ το synopsi.xlsx στο recipient@example.com";
         let intent = ParsedIntent::parse(task);
         assert!(intent.capabilities.mail_read);
         assert!(intent.capabilities.mail_attachment_save);
@@ -2112,7 +2112,7 @@ mod tests {
         let authorization = TaskAuthorization::from_task(task);
         assert!(
             authorization
-                .require_mail_recipient("sender@example.com")
+                .require_mail_recipient("recipient@example.com")
                 .is_ok()
         );
         assert!(

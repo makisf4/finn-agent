@@ -164,11 +164,19 @@ func openTitle(_ title: String) throws {
     guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
         throw IntakeError("Grant Screen Recording permission in macOS System Settings, then retry Kindle capture.")
     }
+    guard let running = NSRunningApplication.runningApplications(withBundleIdentifier: kindleID).first else {
+        throw IntakeError("Amazon Kindle has not launched.")
+    }
+    if !running.isActive {
+        running.activate(options: [])
+        for _ in 0..<32 where !running.isActive { Thread.sleep(forTimeInterval: 0.125) }
+    }
     let app = try kindle(), w = try focused(app)
+    if isNormal(scan(w)) { try togglePreview(app, w) }
     if titleInWindow(w, title) || (try? reader(title)) != nil { return }
     var nodes = scan(w)
     // Return to the Library only through a recognized Kindle control.
-    if pressNamed(nodes, ["Go to library", "Library", "Your Library", "Βιβλιοθήκη"]) {
+    if pressNamed(nodes, ["Go to library", "Library", "Your Library", "Close Book", "Βιβλιοθήκη"]) {
         Thread.sleep(forTimeInterval: 0.6)
         nodes = scan(try focused(app))
     }
@@ -190,7 +198,13 @@ func openTitle(_ title: String) throws {
             var node = item
             for _ in 0..<4 {
                 if press(node) {
+                    var revealed = false
                     for _ in 0..<30 {
+                        let opened = try focused(app)
+                        if !revealed && isNormal(scan(opened)) {
+                            try togglePreview(app, opened)
+                            revealed = true
+                        }
                         if (try? reader(title)) != nil { return true }
                         Thread.sleep(forTimeInterval: 0.25)
                     }
@@ -219,39 +233,48 @@ func openTitle(_ title: String) throws {
     throw IntakeError("Could not open an exact library match for ‘\(title)’. Open that edition in Kindle's reader, then retry.")
 }
 
+func identifier(_ node: AXUIElement) -> String { string(node, kAXIdentifierAttribute) }
+func isNormal(_ nodes: [AXUIElement]) -> Bool {
+    nodes.contains { identifier($0) == "ReaderView" } &&
+        !nodes.contains { ["PageLocationText", "toc_table_view", "rateAndReviewWidget-rating-label"].contains(identifier($0)) }
+}
+func isReview(_ nodes: [AXUIElement]) -> Bool {
+    nodes.contains { identifier($0) == "rateAndReviewWidget-rating-label" }
+}
+func togglePreview(_ app: NSRunningApplication, _ window: AXUIElement) throws {
+    var position = CGPoint.zero, size = CGSize.zero
+    guard app.isActive, let pos = attr(window,kAXPositionAttribute), let sz = attr(window,kAXSizeAttribute),
+          CFGetTypeID(pos) == AXValueGetTypeID(), CFGetTypeID(sz) == AXValueGetTypeID(),
+          AXValueGetValue(unsafeBitCast(pos, to: AXValue.self), .cgPoint, &position),
+          AXValueGetValue(unsafeBitCast(sz, to: AXValue.self), .cgSize, &size) else {
+        throw IntakeError("Keep the Kindle reader focused to show its progress.")
+    }
+    let center = CGPoint(x: position.x + size.width / 2, y: position.y + size.height / 2)
+    var hit: AXUIElement?, pid: pid_t = 0
+    guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(center.x), Float(center.y), &hit) == .success,
+          let hit, AXUIElementGetPid(hit, &pid) == .success, pid == app.processIdentifier else {
+        throw IntakeError("Keep the Kindle reader unobstructed to show its progress.")
+    }
+    for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+        CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: center,
+                mouseButton: .left)?.postToPid(app.processIdentifier)
+    }
+    Thread.sleep(forTimeInterval: 0.45)
+}
+
 func reader(_ title: String) throws -> (NSRunningApplication, AXUIElement, [AXUIElement]) {
     let app = try kindle(), w = try focused(app)
-    var nodes = scan(w)
-    func hasButton(_ names: [String]) -> Bool {
-        nodes.contains { role($0) == kAXButtonRole && labels($0).contains { label in names.contains { same(label, $0) } } }
-    }
-    // The Mac reader hides the title when the pointer leaves its toolbar.
-    if !nodes.contains(where: { role($0) == "AXHeading" }) &&
-        hasButton(["Add Bookmark", "Previous Page", "Next Page"]) {
-        var origin = CGPoint.zero, size = CGSize.zero
-        if let position = attr(w, kAXPositionAttribute), let bounds = attr(w, kAXSizeAttribute),
-           CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(bounds) == AXValueGetTypeID(),
-           AXValueGetValue(unsafeBitCast(position, to: AXValue.self), .cgPoint, &origin),
-           AXValueGetValue(unsafeBitCast(bounds, to: AXValue.self), .cgSize, &size) {
-            let toolbar = CGPoint(x: origin.x + size.width / 2, y: origin.y + min(60, size.height / 8))
-            CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: toolbar,
-                    mouseButton: .left)?.postToPid(app.processIdentifier)
-            Thread.sleep(forTimeInterval: 0.35)
-            nodes = scan(try focused(app))
-        }
-    }
-    let progress = nodes.contains { labels($0).contains { $0.range(of: #"(?i)(page|σελίδα|location|θέση)\s+\d[\d,]*\s*(of|από|/)\s*\d[\d,]*"#, options: .regularExpression) != nil } }
+    let nodes = scan(w)
     let heading = nodes.contains { node in
         ["AXHeading", kAXStaticTextRole].contains(role(node)) && labels(node).contains { same($0, title) }
     }
-    guard titleInWindow(w, title) || (heading && (progress || hasButton(["In-book Search", "Close Book"]))) else {
-        throw IntakeError("Could not verify the reader is displaying ‘\(title)’. Show the book title and its page or location counter in a single-page Kindle reader.")
+    guard titleInWindow(w, title) || (heading && nodes.contains { labels($0).contains("In-book Search") }) else {
+        throw IntakeError("Could not verify the Kindle reader title. Show the named book and retry.")
     }
     return (app, w, nodes)
 }
 
-func captureState(_ title: String) throws {
-    let (app, window, nodes) = try reader(title)
+func windowID(_ app: NSRunningApplication, _ window: AXUIElement) throws -> Int {
     let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String:Any]] ?? []
     var position = CGPoint.zero, size = CGSize.zero
     guard let pos = attr(window,kAXPositionAttribute), let sz = attr(window,kAXSizeAttribute),
@@ -267,64 +290,114 @@ func captureState(_ title: String) throws {
         let expected = ["X": position.x, "Y": position.y, "Width": size.width, "Height": size.height]
         return expected.allSatisfy { key,value in bounds[key].map { abs($0.doubleValue - value) < 3 } ?? false }
     }
-    guard readers.count == 1, let id = readers[0][kCGWindowNumber as String] else {
+    guard readers.count == 1, let id = readers[0][kCGWindowNumber as String] as? Int else {
         throw IntakeError("No unique on-screen Kindle reader window matched. Check Screen Recording permission.")
     }
-    var counters = Set<String>(), atEnd = false
-    func readControls(_ nodes: [AXUIElement]) {
-        for node in nodes {
-            for label in labels(node) where label.count < 150 {
-                if label.range(of: #"(?i)^\s*(page|σελίδα|location|θέση)\s+\d[\d,]*\s*(of|από|/)\s*\d[\d,]*"#, options: .regularExpression) != nil { counters.insert(label) }
-                if ["Next Page", "Επόμενη σελίδα"].contains(where: { same(label, $0) }) && (attr(node, kAXEnabledAttribute) as? Bool) == false { atEnd = true }
-            }
+    return id
+}
+
+func current(_ title: String, _ bound: Int?) throws -> (NSRunningApplication, AXUIElement, [AXUIElement]) {
+    let app = try kindle(), w = try focused(app)
+    guard let bound, try windowID(app, w) == bound else { throw IntakeError("Kindle changed its reader window.") }
+    let nodes = scan(w)
+    if isReview(nodes) {
+        guard nodes.contains(where: { identifier($0) == "titleWidget-title" && labels($0).contains { same($0, title) } }) else {
+            throw IntakeError("Could not confirm the requested title on the end-of-book sheet.")
+        }
+        return (app, w, nodes)
+    }
+    if isNormal(nodes) { return (app, w, nodes) }
+    return try reader(title)
+}
+
+func leavePreview(_ app: NSRunningApplication, _ window: AXUIElement, _ nodes: [AXUIElement]) throws {
+    if isNormal(nodes) { return }
+    guard let selected = nodes.first(where: { role($0) == "AXLink" && (identifier($0) == "BluePage" ||
+        labels($0).contains { $0.localizedCaseInsensitiveContains("Current Location") }) }), press(selected) else {
+        throw IntakeError("Kindle could not return to the selected page from its preview.")
+    }
+    for _ in 0..<15 {
+        Thread.sleep(forTimeInterval: 0.12)
+        if app.isActive, CFEqual(window, try focused(app)), isNormal(scan(window)) { return }
+    }
+    throw IntakeError("Kindle did not return to its single-page reader.")
+}
+
+func preview(_ title: String, _ bound: Int?) throws -> (NSRunningApplication, AXUIElement, [AXUIElement]) {
+    let (app, w, nodes) = try current(title, bound)
+    if isNormal(nodes) {
+        try togglePreview(app, w)
+        for _ in 0..<12 {
+            if let result = try? reader(title) { return result }
+            Thread.sleep(forTimeInterval: 0.12)
+        }
+        throw IntakeError("The page preview did not confirm the requested title.")
+    }
+    return (app, w, nodes)
+}
+
+func captureState(_ title: String, _ bound: Int?) throws {
+    let (_, _, nodes) = try current(title, bound)
+    if isReview(nodes) {
+        try json(["review": true]); return
+    }
+    guard isNormal(nodes) else { throw IntakeError("Kindle is displaying a preview instead of one reading page.") }
+    // A changed accessible text prefix means the page moved during the screenshot.
+    let prefix = nodes.filter { role($0) == "AXGenericElement" }.map { string($0,kAXValueAttribute) }.max { $0.count < $1.count } ?? ""
+    try json(["window": bound!, "content": String(prefix.prefix(500)), "counters": [], "end": false])
+}
+
+func position(_ title: String, _ bound: Int?) throws {
+    let (app, w, nodes) = try preview(title, bound)
+    let counters = nodes.filter { identifier($0) == "PageLocationText" }.flatMap { labels($0) }
+    try leavePreview(app, w, nodes)
+    try json(counters)
+}
+
+func beginning(_ title: String, _ bound: Int?) throws {
+    let (app, w, nodes) = try preview(title, bound)
+    guard pressNamed(nodes, ["Table of Contents", "Πίνακας περιεχομένων"]) else {
+        throw IntakeError("Could not open the Kindle table of contents to select Cover.")
+    }
+    for _ in 0..<20 {
+        Thread.sleep(forTimeInterval: 0.15)
+        guard app.isActive, CFEqual(w, try focused(app)) else { throw IntakeError("Kindle lost focus.") }
+        if let table = scan(w).first(where: { identifier($0) == "toc_table_view" }),
+           pressNamed(scan(table), ["Cover", "Εξώφυλλο"]) {
+            Thread.sleep(forTimeInterval: 0.5)
+            let (_, _, opened) = try current(title, bound)
+            try leavePreview(app, w, opened)
+            try json(["cover": true]); return
         }
     }
-    readControls(nodes)
-    // A fresh launch may leave the reader in immersive mode. A single tap
-    // in the centre reveals Kindle's progress footer without turning a page.
-    if counters.isEmpty && nodes.contains(where: { role($0) == kAXButtonRole && labels($0).contains("Add Bookmark") }) {
-        guard app.isActive else { throw IntakeError("Kindle lost focus before showing reading progress.") }
-        let center = CGPoint(x: position.x + size.width / 2, y: position.y + size.height / 2)
-        var hit: AXUIElement?
-        var pid: pid_t = 0
-        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(center.x), Float(center.y), &hit) == .success,
-              let hit, AXUIElementGetPid(hit, &pid) == .success, pid == app.processIdentifier else {
-            throw IntakeError("Keep the Kindle reader unobstructed to show its progress footer.")
-        }
-        for type in [CGEventType.leftMouseDown, .leftMouseUp] {
-            CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: center,
-                    mouseButton: .left)?.post(tap: .cghidEventTap)
-        }
-        Thread.sleep(forTimeInterval: 0.6)
-        let (_, updatedWindow, updatedNodes) = try reader(title)
-        guard CFEqual(window, updatedWindow) else { throw IntakeError("Kindle changed its reader window.") }
-        readControls(updatedNodes)
-    }
-    try json(["window": id, "counters": counters.sorted(), "end": atEnd])
+    throw IntakeError("This edition has no accessible Cover entry. Its beginning could not be verified.")
 }
 
 do {
     let args = Array(CommandLine.arguments.dropFirst())
-    guard args.count == 2 else { throw IntakeError("Expected operation and input.") }
+    guard (2...3).contains(args.count) else { throw IntakeError("Expected operation and input.") }
+    let bound = args.count == 3 ? Int(args[2]) : nil
+    if args[0].hasPrefix("kindle-") && args[0] != "kindle-open" &&
+        NSWorkspace.shared.frontmostApplication?.bundleIdentifier != kindleID {
+        throw IntakeError("KINDLE_PAUSED: Bring the Kindle reader to the front to resume.")
+    }
     switch args[0] {
     case "pdf": try pdf(args[1])
     case "ocr":
         guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath:args[1]) as CFURL, nil),
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw IntakeError("Could not read screenshot.") }
         try json(try recognize(image))
-    case "kindle-open": try openTitle(args[1])
-    case "kindle-state": try captureState(args[1])
-    case "kindle-begin":
-        let (app, _, nodes) = try reader(args[1])
-        if !pressNamed(nodes, ["Go to Beginning", "Beginning", "Cover", "Εξώφυλλο"]) {
-            try key(115, app: app) // Home
-        }
-    case "kindle-previous":
-        let (app, _, nodes) = try reader(args[1])
-        if !pressNamed(nodes, ["Previous Page", "Προηγούμενη σελίδα"]) { try key(123, app: app) }
-    case "kindle-next":
-        let (app, _, nodes) = try reader(args[1])
-        if !pressNamed(nodes, ["Next Page", "Επόμενη σελίδα"]) { try key(124, app: app) }
+    case "kindle-open":
+        try openTitle(args[1])
+        let (app, w, _) = try reader(args[1])
+        try json(["window": try windowID(app, w)])
+    case "kindle-state": try captureState(args[1], bound)
+    case "kindle-position": try position(args[1], bound)
+    case "kindle-begin": try beginning(args[1], bound)
+    case "kindle-previous", "kindle-next":
+        let (app, w, nodes) = try current(args[1], bound)
+        try leavePreview(app, w, nodes)
+        try key(args[0] == "kindle-next" ? 124 : 123, app: app)
     default: throw IntakeError("Unknown intake operation.")
     }
 } catch {

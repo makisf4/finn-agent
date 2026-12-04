@@ -262,10 +262,18 @@ def checkpoint(state, work):
     os.replace(f.name, work / f"chunk-{state['number']:04d}.json")
 
 
-def translate_chunk(codex, state, states, feedback, work):
+def announce(progress, stage, message, **details):
+    print(message, flush=True)
+    if progress is not None:
+        progress(stage=stage, message=message, **details)
+
+
+def translate_chunk(codex, state, states, feedback, work, progress):
     while True:
         attempt = len(state["history"]) + 1
-        print(f"Μετάφραση τμήματος {state['number']}/{len(states)}, προσπάθεια {attempt}", flush=True)
+        detail = {"chunk": state["number"], "total": len(states), "attempt": attempt}
+        announce(progress, "translating", f"Μετάφραση τμήματος {state['number']}/{len(states)}, προσπάθεια {attempt}",
+                 score=None, **detail)
         data = {"chunk": state["number"], "source": state["source"],
                 "recurring_choices": ledger(states, "\n".join(u["text"] for u in state["source"])),
                 "previous": state.get("draft"), "feedback": feedback}
@@ -276,11 +284,14 @@ def translate_chunk(codex, state, states, feedback, work):
                 "greek": "\n".join(u["greek"] for u in previous["draft"]["units"])[-1200:],
             }
         state["draft"] = ask(codex, "translate", TRANSLATE, data, DRAFT)
-        print(f"Σύγκριση με το πρωτότυπο, τμήμα {state['number']}/{len(states)}", flush=True)
+        announce(progress, "reviewing", f"Σύγκριση με το πρωτότυπο, τμήμα {state['number']}/{len(states)}",
+                 score=None, **detail)
         review = assess(codex, "assess", [state], states)
         review["issues"].extend(structural_issues(state["number"], state["source"], state["draft"]))
         state["history"].append(review)
         checkpoint(state, work)
+        announce(progress, "reviewing", f"Ολοκληρώθηκε ο έλεγχος του τμήματος {state['number']}/{len(states)}",
+                 score=review["score"], **detail)
         if passes(review) or attempt > MAX_REVISIONS:
             return
         feedback = review
@@ -393,7 +404,7 @@ def publish(staged, destination):
             raise
 
 
-def translate_play(source: str, out: Path, *, codex: str = "codex") -> None:
+def translate_play(source: str, out: Path, *, codex: str = "codex", progress=None) -> None:
     chunks = chunks_for(source)
     if not chunks:
         raise ValueError("Το πρωτότυπο δεν περιέχει κείμενο.")
@@ -413,14 +424,17 @@ def translate_play(source: str, out: Path, *, codex: str = "codex") -> None:
     work.mkdir(exist_ok=True)
     snapshots = Path(tempfile.mkdtemp(prefix="translation-", dir=work))
     for state in states:
-        translate_chunk(codex, state, states, None, snapshots)
+        translate_chunk(codex, state, states, None, snapshots, progress)
 
     final_rounds = []
     while True:
-        print("Τελικός έλεγχος συνοχής του έργου", flush=True)
         round_reviews, changes = [], {}
         for group in review_groups(states):
+            detail = {"chunk": group[0]["number"], "total": len(states), "attempt": len(final_rounds) + 1}
+            label = f"Έλεγχος συνοχής, τμήματα {group[0]['number']}–{group[-1]['number']} από {len(states)}"
+            announce(progress, "consistency", label, score=None, **detail)
             review = assess(codex, "consistency", group, states)
+            announce(progress, "consistency", label + " · ολοκληρώθηκε", score=review["score"], **detail)
             round_reviews.append({"chunks": [s["number"] for s in group], "review": review})
             if not passes(review):
                 targets = {issue["chunk"] for issue in review["issues"]} or {s["number"] for s in group}
@@ -431,7 +445,7 @@ def translate_play(source: str, out: Path, *, codex: str = "codex") -> None:
         if not changes:
             break
         for number, review in changes.items():
-            translate_chunk(codex, states[number - 1], states, review, snapshots)
+            translate_chunk(codex, states[number - 1], states, review, snapshots, progress)
 
     latest = [s["history"][-1] for s in states] + [r["review"] for r in final_rounds[-1]]
     report = {"status": "passed" if all(map(passes, latest)) else "needs_human_review",
@@ -440,6 +454,8 @@ def translate_play(source: str, out: Path, *, codex: str = "codex") -> None:
               "chunks": [{"number": s["number"], "first_unit": s["source"][0]["id"],
                           "last_unit": s["source"][-1]["id"], "attempts": s["history"]} for s in states],
               "final_reviews": final_rounds}
+    announce(progress, "exporting", "Αποθήκευση μετάφρασης, σημειώσεων και αξιολόγησης",
+             chunk=None, total=len(states), attempt=None, score=report["score"])
     notes = []
     for state in states:
         for n in state["draft"]["notes"]:

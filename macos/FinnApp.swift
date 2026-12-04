@@ -809,7 +809,11 @@ func finnConfigurationMatches(_ event: [String: Any], expected: PendingProviderC
         let rawPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !busy, !rawPrompt.isEmpty else { return }
         if let intent = PlayTranslationIntent.parse(rawPrompt, selections: selectedPaths) {
-            playTranslation.apply(intent)
+            if !playTranslation.running {
+                playTranslation.apply(intent)
+                prompt = ""
+                selectedPaths = []
+            }
             translationPresented = true
             return
         }
@@ -1260,6 +1264,92 @@ struct PlayTranslationIntent {
     }
 }
 
+struct PlayJobRecord: Decodable, Equatable, Identifiable {
+    let id: String
+    let title: String
+    let source: String
+    let output: String
+    var status: String
+    let stage: String
+    let chunk: Int?
+    let total: Int?
+    let page: Int?
+    let attempt: Int?
+    let score: Double?
+    var message: String
+    let pid: Int32?
+    let updated: Double
+
+    var active: Bool { status == "running" || status == "queued" }
+
+    var statusText: String {
+        switch status {
+        case "needs_human_review": return "Needs human review"
+        case "completed", "done": return "Completed"
+        default: return status.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+
+    var progressText: String {
+        var items = [String]()
+        if active && !stage.isEmpty { items.append(stage.capitalized) }
+        if let page { items.append("Page \(page)") }
+        if let chunk, let total, total > 0 { items.append("Chunk \(chunk) of \(total)") }
+        if let attempt, attempt > 1 { items.append("Attempt \(attempt)") }
+        if let score { items.append("Score \(score.formatted())/100") }
+        return items.joined(separator: " · ")
+    }
+
+    var folder: URL? {
+        var isDirectory: ObjCBool = false
+        guard (output as NSString).isAbsolutePath,
+              FileManager.default.fileExists(atPath: output, isDirectory: &isDirectory),
+              isDirectory.boolValue else { return nil }
+        return URL(fileURLWithPath: output, isDirectory: true)
+    }
+
+    static var registry: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Finn/play-jobs", isDirectory: true)
+    }
+
+    static func load(from directory: URL) -> [Self] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey], options: .skipsHiddenFiles)) ?? []
+        let decoder = JSONDecoder()
+        let jobs = files.compactMap { file -> Self? in
+            guard file.pathExtension == "json",
+                  let attributes = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  attributes.isRegularFile == true, let size = attributes.fileSize, size < 262144,
+                  let data = try? Data(contentsOf: file), var job = try? decoder.decode(Self.self, from: data),
+                  let uuid = UUID(uuidString: job.id),
+                  UUID(uuidString: file.deletingPathExtension().lastPathComponent) == uuid else { return nil }
+            if job.active && !job.hasOwner(in: file) {
+                // Finishing writes the terminal record before releasing its lock.
+                if let finalData = try? Data(contentsOf: file), let final = try? decoder.decode(Self.self, from: finalData),
+                   final.id == job.id, !final.active { return final }
+                job.status = "interrupted"
+                job.message = "The runner stopped before recording a final result."
+            }
+            return job
+        }
+        return jobs.sorted {
+            if $0.active != $1.active { return $0.active }
+            if $0.updated != $1.updated { return $0.updated > $1.updated }
+            return $0.id < $1.id
+        }
+    }
+
+    private func hasOwner(in file: URL) -> Bool {
+        guard let pid, pid > 1, kill(pid, 0) == 0 || errno == EPERM else { return false }
+        let lockPath = file.deletingPathExtension().appendingPathExtension("lock").path
+        let descriptor = open(lockPath, O_RDONLY | O_NOFOLLOW)
+        guard descriptor >= 0 else { return false }
+        defer { close(descriptor) }
+        if flock(descriptor, LOCK_SH | LOCK_NB) == 0 { return false }
+        return errno == EWOULDBLOCK
+    }
+}
+
 @MainActor final class PlayTranslationJob: ObservableObject {
     @Published var source: PlaySource = .file
     @Published var file: URL?
@@ -1271,6 +1361,7 @@ struct PlayTranslationIntent {
     @Published private(set) var running = false
     @Published private(set) var stopping = false
     private var process: Process?
+    var runnerPID: Int32? { process?.processIdentifier }
 
     var canStart: Bool {
         !running && destination != nil && (source == .file ? file != nil : !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -1395,7 +1486,7 @@ private struct PlayTranslationView: View {
             HStack {
                 Text("Translate a play").font(.title.weight(.semibold))
                 Spacer()
-                Button("Done") { dismiss() }.disabled(job.running)
+                Button(job.running ? "Hide" : "Done") { dismiss() }
             }
             Text("Translate into Greek and assess each scene with your signed-in Codex CLI. Source text and reviews are sent to OpenAI through Codex.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -1430,7 +1521,7 @@ private struct PlayTranslationView: View {
                 if job.running { Button("Stop", action: job.stop).disabled(job.stopping) }
                 else { Button("Translate into Greek") { job.start() }.buttonStyle(.borderedProminent).disabled(!job.canStart) }
             }
-        }.padding(24).frame(width: 560).interactiveDismissDisabled(job.running)
+        }.padding(24).frame(width: 560)
     }
 
     private func choose(folder: Bool) {
@@ -1443,6 +1534,78 @@ private struct PlayTranslationView: View {
         }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         if folder { job.destination = url } else { job.file = url }
+    }
+}
+
+private struct TranslationActivityView: View {
+    @ObservedObject var job: PlayTranslationJob
+    var showRunner: () -> Void
+    @FinnViewState<[PlayJobRecord]> private var records = []
+    @FinnViewState<Bool> private var showingHistory = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if job.running && !records.contains(where: { $0.active && $0.pid == job.runnerPID }) {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(job.progress.last ?? job.status).lineLimit(1)
+                    Spacer()
+                    Button("View translation", action: showRunner)
+                }.padding(.horizontal, 20).padding(.vertical, 7)
+                Divider()
+            } else if let current = records.first {
+                HStack(spacing: 10) {
+                    if current.active { ProgressView().controlSize(.small) }
+                    else { Image(systemName: "theatermasks") }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(current.title).fontWeight(.medium).lineLimit(1)
+                        Text([current.statusText, current.progressText, current.message].filter { !$0.isEmpty }.joined(separator: " · "))
+                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer()
+                    Button("Translations") { showingHistory = true }
+                        .popover(isPresented: $showingHistory) { history }
+                }.padding(.horizontal, 20).padding(.vertical, 7)
+                Divider()
+            }
+        }.task {
+            while !Task.isCancelled {
+                let latest = await Task.detached(priority: .utility) { PlayJobRecord.load(from: PlayJobRecord.registry) }.value
+                if latest != records { records = latest }
+                do { try await Task.sleep(nanoseconds: 1_000_000_000) } catch { break }
+            }
+        }
+    }
+
+    private var history: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Play translations").font(.headline)
+                Spacer()
+                if job.running { Button("View current run") { showingHistory = false; showRunner() } }
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    ForEach(records) { record in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(alignment: .top) {
+                                Text(record.title).fontWeight(.semibold)
+                                Spacer()
+                                Text(record.statusText).font(.caption)
+                            }
+                            Text([record.source.capitalized, record.progressText].filter { !$0.isEmpty }.joined(separator: " · "))
+                                .font(.caption).foregroundStyle(.secondary)
+                            if !record.message.isEmpty { Text(record.message).textSelection(.enabled) }
+                            if let folder = record.folder {
+                                Button("Show output in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+                                    .help(folder.path)
+                            }
+                        }
+                        Divider()
+                    }
+                }
+            }
+        }.padding(16).frame(width: 460, height: 320)
     }
 }
 
@@ -1479,6 +1642,7 @@ struct ContentView: View {
             if sidebarVisible { sidebar }
             VStack(spacing: 0) {
                 topBar
+                TranslationActivityView(job: finn.playTranslation) { finn.translationPresented = true }
                 if finn.messages.isEmpty {
                     emptyConversation
                 } else {

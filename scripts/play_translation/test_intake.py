@@ -83,6 +83,54 @@ class IntakeTests(unittest.TestCase):
         rows = (reader.path / "kindle-pages/pages.jsonl").read_text().splitlines()
         self.assertEqual([json.loads(r)["location"] for r in rows], [1, 42, 634])
 
+    def test_verified_cover_converts_from_location_to_printed_page(self):
+        reader = Reader([(1, 644, "Cover", False, False, "location"),
+                         (1, 61, "Opening", False, False), (2, 61, "Scene", False, False)])
+        self.addCleanup(reader.work.cleanup)
+        progress = []
+        def capture(path):
+            if reader.i == 2:
+                raise intake.EndSheet()
+            return reader.capture(path)
+        with self.assertRaisesRegex(ValueError, "before the advertised end"):
+            intake.capture_book("Play", reader.path, capture, reader.next,
+                                lambda: (reader.begin() or True), self.fail, wait=lambda _: None,
+                                progress=lambda **kw: progress.append(kw))
+        self.assertEqual([p["page"] for p in progress], [1, 2])
+        rows = (reader.path / "kindle-pages/pages.jsonl").read_text().splitlines()
+        self.assertEqual([json.loads(r)["total"] for r in rows], [644, 61])
+
+    def test_confirmed_play_ending_and_recommendation_sheet(self):
+        reader = Reader([(1, 3, "Cover", False, False), (2, 3, "Darkness.\nThe End.", False, False),
+                         (3, 3, "This is a review sheet.", False, False)])
+        self.addCleanup(reader.work.cleanup)
+        def capture(path):
+            if reader.i == 2:
+                raise intake.EndSheet()
+            return reader.capture(path)
+        result = intake.capture_book("Play", reader.path, capture, reader.next,
+                                     lambda: (reader.begin() or True), self.fail, wait=lambda _: None)
+        self.assertEqual(result, "Cover\n\nDarkness.\nThe End.")
+        self.assertTrue((reader.path / "kindle-pages/end-of-play.txt").exists())
+
+    def test_stale_frames_never_resend_page_turn(self):
+        reader = Reader([(1, 2, "One", False, False), (2, 2, "Two", True, True)])
+        self.addCleanup(reader.work.cleanup)
+        turns = []
+        stale = [True, True]
+        def capture(path):
+            if turns and stale:
+                stale.pop()
+                if not stale:
+                    raise intake.ChangedScreen("turning")
+            elif turns:
+                reader.i = 1
+            return reader.capture(path)
+        result = intake.capture_book("Play", reader.path, capture, lambda: turns.append(1),
+                                     lambda: (reader.begin() or True), self.fail, wait=lambda _: None)
+        self.assertEqual(result, "One\n\nTwo")
+        self.assertEqual(len(turns), 1)
+
     def test_location_footer(self):
         footer = "Location 42 of 640 · 1 minute left in chapter · 2%"
         state = json.dumps({"window": 2, "counters": [footer], "end": False}).encode()

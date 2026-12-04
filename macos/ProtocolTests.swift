@@ -253,6 +253,31 @@ import Foundation
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
+        let registration = UUID().uuidString
+        let recordFile = root.appendingPathComponent(registration + ".json")
+        let lockFile = root.appendingPathComponent(registration + ".lock")
+        let descriptor = open(lockFile.path, O_RDWR | O_CREAT | O_EXCL, 0o600)
+        precondition(descriptor >= 0 && flock(descriptor, LOCK_EX) == 0)
+        defer { close(descriptor) }
+        var registrationData: [String: Any] = [
+            "id": registration, "title": "Η σκηνή", "source": "file", "output": root.path,
+            "status": "running", "stage": "translating", "chunk": 1, "total": 3,
+            "message": "Checking stage directions", "pid": getpid(), "updated": 1
+        ]
+        func writeRegistration() throws {
+            try JSONSerialization.data(withJSONObject: registrationData).write(to: recordFile, options: .atomic)
+        }
+        try writeRegistration()
+        let live = PlayJobRecord.load(from: root).first
+        precondition(live?.active == true && live?.folder?.path == root.path)
+        precondition(live?.progressText.contains("Chunk 1 of 3") == true)
+        precondition(flock(descriptor, LOCK_UN) == 0)
+        precondition(PlayJobRecord.load(from: root).first?.status == "interrupted")
+        for terminal in ["completed", "needs_human_review", "cancelled", "failed"] {
+            registrationData["status"] = terminal
+            try writeRegistration()
+            precondition(PlayJobRecord.load(from: root).first?.status == terminal)
+        }
         let runner = root.appendingPathComponent("runner.py")
         let play = root.appendingPathComponent("Répétition.txt")
         try "SCENE I".write(to: play, atomically: true, encoding: .utf8)

@@ -64,7 +64,16 @@ class TranslationTests(unittest.TestCase):
         (job / "mode").write_text(mode)
         source = "Scene I\nANN: Stop.\nBEN: Not yet."
         with patch.dict(os.environ, {"OPENROUTER_API_KEY": "synthetic", "OPENAI_BASE_URL": "invalid"}):
-            translate.translate_play(source, job, codex=str(codex))
+            progress = []
+            translate.translate_play(source, job, codex=str(codex), progress=lambda **v: progress.append(v))
+        self.assertEqual(progress[0]["stage"], "translating")
+        self.assertEqual(progress[-1]["stage"], "exporting")
+        self.assertEqual(progress[-1]["score"], json.loads((job / "assessment.json").read_text())["score"])
+        self.assertTrue(all(v["total"] == 1 for v in progress))
+        attempts = [v["attempt"] for v in progress if v["stage"] == "translating"]
+        self.assertEqual(attempts, list(range(1, len(attempts) + 1)))
+        self.assertTrue(any(v["stage"] == "reviewing" and v["score"] is not None for v in progress))
+        self.assertTrue(any(v["stage"] == "consistency" for v in progress))
         self.assertEqual((job / "original.txt").read_text(), source)
         self.assertIn("Στάσου", (job / "notes.txt").read_text())
         assessment = (job / "assessment.txt").read_text()

@@ -86,6 +86,11 @@ may request Accessibility and Screen Recording access. The workflow retains
 screenshots and an OCR record locally. It stops for inspection if it cannot
 establish the requested edition, page sequence, readable text or end of book.
 
+During a translation, the main Finn window shows the latest stage. Open
+**Translations** to inspect the title, capture progress, current chunk, review
+attempt and output folder. You can dismiss the translation sheet and keep the
+app running. The history also shows failed and interrupted jobs after relaunch.
+
 Each run creates a new folder. It contains the assembled original, a Greek Word
 document, translator's notes and a quality report. A separate Codex session
 compares every passage with the original. A score below 95/100, a missing line,

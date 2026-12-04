@@ -1,0 +1,53 @@
+# cargo-deny configuration for FinnAgent.
+# Gates dependency licenses, security advisories, and duplicate/banned crates.
+
+[advisories]
+version = 2
+yanked = "deny"
+# Transitive unmaintained crates are reported by cargo-audit. Fail this gate
+# only when Finn directly depends on an unmaintained crate.
+unmaintained = "workspace"
+ignore = [
+    # docx-rs 0.4.20 is writer-only in Finn; no untrusted XML reaches its reader.
+    # umya-spreadsheet 3.0.0 has no fixed release yet. Finn scans every OOXML
+    # entry before parsing and rejects tags with excessive size or attributes.
+    "RUSTSEC-2026-0194",
+    "RUSTSEC-2026-0195",
+]
+
+[licenses]
+version = 2
+# Allow the permissive licenses that FinnAgent and its dependency tree use.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "bzip2-1.0.6",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "CC0-1.0",
+]
+confidence-threshold = 0.8
+exceptions = [
+    # webpki-roots applies this permissive data license to its certificate set.
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+]
+
+[licenses.private]
+# FinnAgent workspace packages are not uploaded to Cargo registries.
+# Skip license classification only for unpublished workspace crates; all
+# third-party dependency licenses remain subject to the allow list above.
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

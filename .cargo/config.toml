@@ -1,0 +1,5 @@
+[target.x86_64-pc-windows-msvc]
+# Statically link the compiler-specific MSVC runtime into Finn's Windows
+# executables. The first clean-VM beta exposed a VCRUNTIME140.dll dependency.
+# Windows 11's operating-system UCRT remains an allowed system dependency.
+rustflags = ["-C", "target-feature=+crt-static"]

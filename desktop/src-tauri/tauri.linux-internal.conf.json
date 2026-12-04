@@ -1,0 +1,20 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "mainBinaryName": "Finn",
+  "bundle": {
+    "active": true,
+    "targets": ["appimage"],
+    "createUpdaterArtifacts": false,
+    "resources": {
+      "resources/finn-engine": "finn-engine",
+      "resources/Help.html": "Help.html",
+      "resources/LICENSE.txt": "LICENSE.txt",
+      "resources/THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt",
+      "resources/INTERNAL-ONLY.txt": "INTERNAL-ONLY.txt"
+    },
+    "licenseFile": "resources/LICENSE.txt",
+    "shortDescription": "Finn internal Linux beta",
+    "category": "Utility",
+    "icon": ["icons/128x128.png", "icons/256x256.png"]
+  }
+}

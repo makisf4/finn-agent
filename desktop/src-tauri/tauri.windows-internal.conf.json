@@ -1,0 +1,27 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "mainBinaryName": "Finn",
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "createUpdaterArtifacts": false,
+    "resources": {
+      "resources/finn-engine.exe": "finn-engine.exe",
+      "resources/Help.html": "Help.html",
+      "resources/LICENSE.txt": "LICENSE.txt",
+      "resources/THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt",
+      "resources/INTERNAL-ONLY.txt": "INTERNAL-ONLY.txt"
+    },
+    "licenseFile": "resources/LICENSE.txt",
+    "shortDescription": "Finn internal Windows beta",
+    "useLocalToolsDir": true,
+    "windows": {
+      "allowDowngrades": false,
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["English"],
+        "displayLanguageSelector": false
+      }
+    }
+  }
+}

@@ -1,0 +1,273 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Rust components
+        run: rustup component add rustfmt clippy
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Lint
+        run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Test
+        run: cargo test --locked
+      - name: Test production desktop process lifecycle
+        run: |
+          cargo build --locked
+          python3 scripts/check-desktop-protocol.py target/debug/finn
+      - name: Compile native macOS interface
+        run: xcrun swiftc -swift-version 5 -parse-as-library -target "$(uname -m)-apple-macosx13.0" -framework SwiftUI -framework AppKit -framework Security macos/FinnApp.swift -o target/Finn-desktop-check
+      - name: Test native protocol framing
+        run: |
+          xcrun swiftc -swift-version 5 -D FINN_CORE_TESTS -parse-as-library -target "$(uname -m)-apple-macosx13.0" -framework SwiftUI -framework AppKit -framework Security macos/FinnApp.swift macos/ProtocolTests.swift -o target/finn-native-tests
+          target/finn-native-tests
+      - name: Check packaging scripts
+        run: |
+          bash -n scripts/build-macos.sh
+          python3 -m unittest scripts/test_check_linux_package.py
+          python3 -m unittest scripts/test_check_windows_package.py
+
+  verify-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Set up Node.js for the desktop shell
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.21.0
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Install Rust components
+        run: rustup component add rustfmt clippy
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Lint
+        run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Test
+        run: cargo test --locked
+      - name: Test production desktop process lifecycle
+        run: |
+          cargo build --locked
+          python scripts/check-desktop-protocol.py target/debug/finn.exe
+      - name: Install desktop frontend dependencies
+        working-directory: desktop
+        run: npm ci
+      - name: Test desktop frontend
+        working-directory: desktop
+        run: npm test
+      - name: Build desktop frontend
+        working-directory: desktop
+        run: npm run build
+      - name: Check desktop native formatting
+        working-directory: desktop/src-tauri
+        run: cargo fmt --check
+      - name: Lint desktop native shell
+        working-directory: desktop/src-tauri
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: Test desktop native shell
+        working-directory: desktop/src-tauri
+        run: cargo test --locked --all-targets --all-features
+
+  verify-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Linux desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - name: Set up Node.js for the desktop shell
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.21.0
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Install Rust components
+        run: rustup component add rustfmt clippy
+      - name: Check formatting
+        run: cargo fmt --check
+      - name: Lint
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: Test
+        run: cargo test --locked
+      - name: Test production desktop process lifecycle
+        run: |
+          cargo build --locked
+          python3 scripts/check-desktop-protocol.py target/debug/finn
+      - name: Install desktop frontend dependencies
+        working-directory: desktop
+        run: npm ci
+      - name: Test desktop frontend
+        working-directory: desktop
+        run: npm test
+      - name: Build desktop frontend
+        working-directory: desktop
+        run: npm run build
+      - name: Check desktop native formatting
+        working-directory: desktop/src-tauri
+        run: cargo fmt --check
+      - name: Lint desktop native shell
+        working-directory: desktop/src-tauri
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+      - name: Test desktop native shell
+        working-directory: desktop/src-tauri
+        run: cargo test --locked --all-targets --all-features
+      - name: Test Linux package verifier
+        run: python3 -m unittest scripts/test_check_linux_package.py
+
+  package-linux-internal:
+    name: Package Linux x64 (unsigned internal only)
+    needs: [verify-linux, audit, deny]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Linux desktop package dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - name: Set up Node.js for the desktop package
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.21.0
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Install the Linux x64 Rust target
+        run: rustup target add x86_64-unknown-linux-gnu
+      - name: Build and verify the release engine
+        run: |
+          cargo build --release --locked --target x86_64-unknown-linux-gnu
+          python3 scripts/check-desktop-protocol.py target/x86_64-unknown-linux-gnu/release/finn
+      - name: Install locked desktop dependencies
+        working-directory: desktop
+        run: npm ci
+      - name: Generate locked dependency notices
+        run: |
+          python3 scripts/collect-rust-licenses.py target/linux-package/engine-notices.txt --target x86_64-unknown-linux-gnu --record-missing
+          python3 scripts/collect-rust-licenses.py target/linux-package/desktop-notices.txt --target x86_64-unknown-linux-gnu --manifest-path desktop/src-tauri/Cargo.toml --record-missing
+      - name: Stage fixed internal package resources
+        run: >-
+          python3 scripts/stage-linux-package.py
+          --engine target/x86_64-unknown-linux-gnu/release/finn
+          --engine-notices target/linux-package/engine-notices.txt
+          --desktop-notices target/linux-package/desktop-notices.txt
+      - name: Build unsigned AppImage package
+        working-directory: desktop
+        run: >-
+          npm run tauri -- build
+          --target x86_64-unknown-linux-gnu
+          --config src-tauri/tauri.linux-internal.conf.json
+          --bundles appimage
+          --ci
+      - name: Extract, verify, and hash the AppImage
+        run: >-
+          python3 scripts/check-linux-package.py
+          --stage desktop/src-tauri/resources
+          --bundle-dir desktop/src-tauri/target/x86_64-unknown-linux-gnu/release/bundle/appimage
+          --output-dir dist/linux-x64-unsigned-internal
+      - name: Upload unsigned internal package
+        uses: actions/upload-artifact@v4
+        with:
+          name: finn-linux-x64-unsigned-internal-${{ github.sha }}
+          path: dist/linux-x64-unsigned-internal/
+          if-no-files-found: error
+          retention-days: 3
+
+  package-windows-internal:
+    name: Package Windows x64 (unsigned internal only)
+    needs: [verify-windows, audit, deny]
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - name: Set up Node.js for the desktop package
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.21.0
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Install the Windows x64 Rust target
+        run: rustup target add x86_64-pc-windows-msvc
+      - name: Build and verify the release engine
+        run: |
+          cargo build --release --locked --target x86_64-pc-windows-msvc
+          python scripts/check-desktop-protocol.py target/x86_64-pc-windows-msvc/release/finn.exe
+      - name: Install locked desktop dependencies
+        working-directory: desktop
+        run: npm ci
+      - name: Generate locked dependency notices
+        run: |
+          python scripts/collect-rust-licenses.py target/windows-package/engine-notices.txt --target x86_64-pc-windows-msvc --record-missing
+          python scripts/collect-rust-licenses.py target/windows-package/desktop-notices.txt --target x86_64-pc-windows-msvc --manifest-path desktop/src-tauri/Cargo.toml --record-missing
+      - name: Stage fixed internal package resources
+        run: >-
+          python scripts/stage-windows-package.py
+          --engine target/x86_64-pc-windows-msvc/release/finn.exe
+          --engine-notices target/windows-package/engine-notices.txt
+          --desktop-notices target/windows-package/desktop-notices.txt
+          --destination desktop/src-tauri/resources
+      - name: Build unsigned per-user NSIS package
+        working-directory: desktop
+        run: >-
+          npm run tauri -- build
+          --target x86_64-pc-windows-msvc
+          --config src-tauri/tauri.windows-internal.conf.json
+          --bundles nsis
+          --no-sign
+          --ci
+      - name: Verify installed package and write SHA-256 evidence
+        run: >-
+          python scripts/check-windows-package.py
+          --stage desktop/src-tauri/resources
+          --bundle-dir desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis
+          --install-dir "${{ runner.temp }}\finn-internal-install"
+          --output-dir dist/windows-x64-unsigned-internal
+      - name: Upload unsigned internal package
+        uses: actions/upload-artifact@v4
+        with:
+          name: finn-windows-x64-unsigned-internal-${{ github.sha }}
+          path: dist/windows-x64-unsigned-internal/
+          if-no-files-found: error
+          retention-days: 3
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Set up Node.js for desktop dependency audit
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24.21.0
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked
+      - name: Audit root Rust dependencies
+        run: cargo audit
+      - name: Audit desktop Rust dependencies
+        run: cargo audit --file desktop/src-tauri/Cargo.lock
+      - name: Audit production frontend dependencies
+        working-directory: desktop
+        run: |
+          npm ci
+          npm audit --omit=dev
+
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --locked
+      - name: Check licenses, advisories, and sources
+        run: cargo deny check
+      - name: Check desktop advisories, bans, and sources
+        run: cargo deny --manifest-path desktop/src-tauri/Cargo.toml check advisories bans sources

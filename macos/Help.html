@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Finn — Help &amp; privacy</title>
+<style>
+body{font:17px/1.6 -apple-system,BlinkMacSystemFont,sans-serif;color:#263b37;background:#f5f8f6;margin:0;padding:40px 24px}
+main{max-width:720px;margin:auto;background:white;padding:40px;border-radius:18px}h1{font-size:38px;margin-top:0}h2{font-size:23px;margin-top:32px}a{color:#247d71}li{margin:8px 0}code{background:#edf3ef;padding:2px 6px;border-radius:4px}.note{padding:16px;border-left:3px solid #247d71;background:#edf6f1}footer{font-size:14px;color:#65736e;margin-top:32px}
+@media(prefers-color-scheme:dark){body{background:#14211e;color:#e4eee8}main{background:#1e2d28}a{color:#8dd9c5}code,.note{background:#263c32}}
+</style></head><body><main>
+<h1>Getting started with Finn</h1>
+<p>Finn helps you get things done on your Mac: find files, inspect documents, create reports, and work with spreadsheets.</p>
+<h2>Connect your account</h2>
+<p>Open Settings and paste a key from <a href="https://openrouter.ai/settings/keys">your OpenRouter account</a>. Choose an assistant model, then select <strong>Connect &amp; save key</strong>. Finn checks your key and keeps it in macOS Keychain. Requests use your OpenRouter credits; prices and available models depend on your account.</p>
+<h2>Give Finn a task</h2>
+<p>Describe the result and the destination. Press <strong>Command-Return</strong> to send. For example:</p>
+<ul><li>Find PDF files in my Downloads folder.</li><li>Create a DOCX report on my Desktop titled Weekly Review, with sections for Completed work and Next steps. Verify its text.</li><li>Read my budget spreadsheet and tell me the total expenses.</li></ul>
+<p>New Conversation clears the current conversation. Changing connection or model settings also starts fresh. Conversations are not automatically saved; use the export button to save one as text.</p>
+<h2>Review and stop</h2>
+<p>Finn asks before replacing files from before the current task, sending email, or moving exact items to Trash. Check the path or recipient in the dialog before approving. Decline leaves the requested action unperformed.</p>
+<p class="note">Stop cancels the current task. It does not undo work already completed. An operation that had already started can have an uncertain result; inspect it before trying again.</p>
+<h2>macOS permissions</h2>
+<p>macOS asks for folder or Apple Mail access when a task needs it. Enable only the features you want to use. Ordinary file tasks do not need Full Disk Access. If access was denied, review Finn's permissions in System Settings.</p>
+<p>Email sending stays disabled until you enter the exact sender address in Settings. Before asking for approval, Finn requires it to match exactly one enabled Apple Mail account and shows both sender and recipient. Finn checks the account and Mail's selected sender again when sending.</p>
+<h2>Privacy</h2>
+<p>Your key stays in Keychain and is sent to OpenRouter to authenticate requests. Requests and relevant content Finn reads are sent to OpenRouter and the selected model provider. Finn requires zero-data-retention endpoints and denies provider data collection in every model request. If no compliant endpoint is available, the request fails instead of weakening this policy. This is not an EU-residency guarantee. Finn collects no analytics and uploads no crash reports.</p>
+<p>Model, reasoning, and Apple Mail sender settings are saved in local app preferences. The OpenRouter key is stored separately in Keychain. Conversation text stays in the running app unless you export it. Closing Finn starts a fresh conversation next time. <strong>Forget saved key</strong> removes Finn's Keychain entry and disconnects it, but keeps the other settings. Clear the Apple Mail sender field in Settings and reconnect to remove that address.</p>
+<h2>Updates and beta limits</h2>
+<p>Download updates explicitly from <a href="https://github.com/makisf4/finn-agent/releases">Finn's GitHub Releases page</a>. Finn does not install updates automatically. This beta accepts text tasks; image-input and image-generation controls are planned. Optional Codex delegation needs Codex CLI installed separately.</p>
+<p>A local testing build is not a notarized public release. A public installer needs Developer ID signing, Apple notarization, and installation checks on supported Macs.</p>
+<footer>Finn desktop beta · Your Mac. A little more capable.</footer>
+</main></body></html>

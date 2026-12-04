@@ -2254,6 +2254,7 @@ struct SettingsView: View {
     @EnvironmentObject private var finn: FinnModel
     @Environment(\.dismiss) private var dismiss
     @StateObject private var draft = SettingsDraft()
+    @FinnViewState<String?> private var kindlePermissionStatus = nil
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
@@ -2288,6 +2289,14 @@ struct SettingsView: View {
                         Text("Permissions & updates").font(.headline)
                         Text("macOS asks for access when a task needs protected folders or Apple Mail. Enable access only for the features you want to use. Finn never needs Full Disk Access for ordinary document tasks.")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        Button("Check Kindle permissions") {
+                            let capture = CGPreflightScreenCaptureAccess() ? "Allowed" : "Not granted"
+                            let accessibility = AXIsProcessTrusted() ? "Allowed" : "Not granted"
+                            kindlePermissionStatus = "Screen Recording: \(capture) · Accessibility: \(accessibility)"
+                        }
+                        if let kindlePermissionStatus {
+                            Text(kindlePermissionStatus).font(.callout).textSelection(.enabled)
+                        }
                         HStack {
                             Link("Download updates", destination: URL(string: "https://github.com/makisf4/finn-agent/releases")!)
                             Button("Help & privacy") {

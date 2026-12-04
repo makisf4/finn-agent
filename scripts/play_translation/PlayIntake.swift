@@ -203,12 +203,12 @@ func openTitle(_ title: String) throws {
 
 func reader(_ title: String) throws -> (NSRunningApplication, AXUIElement, [AXUIElement]) {
     let app = try kindle(), w = try focused(app), nodes = scan(w)
-    let progress = nodes.contains { labels($0).contains { $0.range(of: #"(?i)(page|σελίδα)\s+\d+\s+(of|από|/)\s*\d+"#, options: .regularExpression) != nil } }
+    let progress = nodes.contains { labels($0).contains { $0.range(of: #"(?i)(page|σελίδα|location|θέση)\s+\d[\d,]*\s*(of|από|/)\s*\d[\d,]*"#, options: .regularExpression) != nil } }
     let heading = nodes.contains { node in
         ["AXHeading", kAXStaticTextRole].contains(role(node)) && labels(node).contains { same($0, title) }
     }
     guard titleInWindow(w, title) || (heading && progress) else {
-        throw IntakeError("Could not verify the reader is displaying ‘\(title)’. Show the book title and Page X of Y in a single-page Kindle reader.")
+        throw IntakeError("Could not verify the reader is displaying ‘\(title)’. Show the book title and its page or location counter in a single-page Kindle reader.")
     }
     return (app, w, nodes)
 }
@@ -236,7 +236,7 @@ func captureState(_ title: String) throws {
     var counters = Set<String>(), atEnd = false
     for node in nodes {
         for label in labels(node) where label.count < 150 {
-            if label.range(of: #"(?i)^\s*(page|σελίδα)\s+\d+\s+(of|από|/)\s*\d+"#, options: .regularExpression) != nil { counters.insert(label) }
+            if label.range(of: #"(?i)^\s*(page|σελίδα|location|θέση)\s+\d[\d,]*\s*(of|από|/)\s*\d[\d,]*"#, options: .regularExpression) != nil { counters.insert(label) }
             if ["Next Page", "Επόμενη σελίδα"].contains(where: { same(label, $0) }) && (attr(node, kAXEnabledAttribute) as? Bool) == false { atEnd = true }
         }
     }

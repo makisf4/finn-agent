@@ -21,7 +21,7 @@ class Reader:
     def capture(self, file):
         p = self.pages[self.i]
         file.write_bytes(p[2].encode())
-        return p
+        return p if len(p) == 6 else (*p, "page")
 
     def begin(self):
         self.i = 0
@@ -72,6 +72,24 @@ class IntakeTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, expected):
                     reader.extract()
                 self.assertTrue((reader.path / "kindle-pages/current.png").is_file())
+
+    def test_location_screen_turns(self):
+        reader = Reader([(1, 640, "Opening", False, False, "location"),
+                         (42, 640, "Scene", False, False, "location"),
+                         (634, 640, "Curtain", True, False, "location")])
+        self.addCleanup(reader.work.cleanup)
+        reader.begin = lambda: None  # Home may leave us in the last chapter
+        self.assertEqual(reader.extract(), "Opening\n\nScene\n\nCurtain")
+        rows = (reader.path / "kindle-pages/pages.jsonl").read_text().splitlines()
+        self.assertEqual([json.loads(r)["location"] for r in rows], [1, 42, 634])
+
+    def test_location_footer(self):
+        footer = "Location 42 of 640 · 1 minute left in chapter · 2%"
+        state = json.dumps({"window": 2, "counters": [footer], "end": False}).encode()
+        lines = json.dumps([{"text": "Curtain", "top": .4}, {"text": footer, "top": .91}]).encode()
+        with patch.object(intake, "run", side_effect=[state, b"", state, lines]):
+            self.assertEqual(intake.read_screen("helper", "Play", "output.png"),
+                             (42, 640, "Curtain", False, False, "location"))
 
     def test_ocr_and_accessible_page_counter_must_agree(self):
         state = json.dumps({"window": 2, "counters": ["Page 1 of 5"], "end": False}).encode()

@@ -12,7 +12,7 @@ from xml.etree import ElementTree as ET
 MAX_BYTES = 100 * 1024 * 1024
 MAX_SCREENS = 5000
 NAMESPACE = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-COUNTER = re.compile(r"(?:page|σελίδα)\s+(\d[\d,]*)\s*(?:of|από|/)\s*(\d[\d,]*)", re.I)
+COUNTER = re.compile(r"(page|σελίδα|location|θέση)\s+(\d[\d,]*)\s*(?:of|από|/)\s*(\d[\d,]*)", re.I)
 KINDLE_ID = "com.amazon.Lassen"
 
 
@@ -160,8 +160,9 @@ def position(label):
     m = COUNTER.fullmatch(label.strip())
     if not m:
         return None
-    pair = tuple(int(n.replace(",", "")) for n in m.groups())
-    return pair if 1 <= pair[0] <= pair[1] else None
+    kind = "location" if m[1].casefold() in {"location", "θέση"} else "page"
+    pair = tuple(int(n.replace(",", "")) for n in m.groups()[1:])
+    return (*pair, kind) if 1 <= pair[0] <= pair[1] else None
 
 
 def read_screen(helper, title, target):
@@ -174,12 +175,18 @@ def read_screen(helper, title, target):
         raise ValueError("The reader changed during capture. Inspect the partial capture and retry.")
     rows = json.loads(run([helper, "ocr", target], timeout=30))
     counters = set()
+    hundred = False
     for label in before["counters"]:
         match = COUNTER.match(label.strip())
         if match:
             counters.add(position(match.group()))
+            hundred |= bool(re.search(r"\b100\s*%", label))
+    # Locate the reader toolbar using the displayed title. Vision can confuse 0 and O.
+    def title_key(value):
+        return value.casefold().replace("0", "o").strip()
+    titles = {title_key(title), title_key(title.split(" (")[0])}
+    toolbar = [r["top"] for r in rows if r["top"] < .12 and title_key(r["text"]) in titles]
     body = []
-    hundred = False
     for row in rows:
         line = row["text"].strip()
         if not line:
@@ -194,15 +201,19 @@ def read_screen(helper, title, target):
             if re.fullmatch(r"\d{1,3}\s*%", line):
                 hundred |= bool(re.fullmatch(r"100\s*%", line))
                 continue
-            if line.casefold() in {title.casefold(), "kindle", "amazon kindle"}:
+            if (title_key(line) in titles or line.casefold() in {"kindle", "amazon kindle"}
+                    or any(abs(row["top"] - top) < .008 for top in toolbar)
+                    or (row["top"] > .82 and row.get("left", 0) > .85
+                        and re.fullmatch(r"back(?: to [\d,]+)?|to [\d,]+", line, re.I))
+                    or (row["top"] > .95 and line.isdecimal())):
                 continue
         body.append(line)
     if len(counters) != 1 or None in counters:
-        raise ValueError("No unambiguous Page X of Y counter. In Kindle select single-page view with page numbers and total visible.")
+        raise ValueError("Show a single Kindle page with one unambiguous Page or Location counter and its total.")
     if not body:
         raise ValueError("No readable page text. Check the screenshot, permissions and reader view.")
-    n, total = counters.pop()
-    return n, total, "\n".join(body), before["end"], hundred
+    n, total, kind = counters.pop()
+    return n, total, "\n".join(body), before["end"], hundred, kind
 
 
 def capture_book(title, work, capture, advance, go_to_start, previous, *, wait=time.sleep):
@@ -229,11 +240,12 @@ def capture_book(title, work, capture, advance, go_to_start, previous, *, wait=t
         previous()
         wait(.6)
         probe_first = stable()
-        if probe_first[:3] == first[:3]:
+        if probe_first[:3] == first[:3] and probe_first[5] == first[5]:
             if first[0] != 1:
-                raise ValueError("Could not verify the beginning. Show page 1 of the requested edition and retry.")
+                raise ValueError("Could not verify the beginning. Show the first page or location of the requested edition and retry.")
             break
-        if probe_first[0] not in (first[0], first[0] - 1) or probe_first[1] != first[1]:
+        if (probe_first[1] != first[1] or probe_first[5] != first[5] or probe_first[0] > first[0]
+                or (first[5] == "page" and first[0] - probe_first[0] > 1)):
             raise ValueError("Kindle changed pagination while seeking the beginning.")
         first = probe_first
     else:
@@ -243,7 +255,7 @@ def capture_book(title, work, capture, advance, go_to_start, previous, *, wait=t
     current = first
     with manifest.open("x", encoding="utf-8") as audit:
         for index in range(1, MAX_SCREENS + 1):
-            page, denominator, text, disabled, hundred = current
+            page, denominator, text, disabled, hundred, kind = current
             key = page, " ".join(text.split())
             if key in seen or denominator != total:
                 raise ValueError("Duplicate page or a changed page count. See partial capture.")
@@ -251,10 +263,10 @@ def capture_book(title, work, capture, advance, go_to_start, previous, *, wait=t
             png = folder / f"{index:04d}.png"
             shutil.copyfile(probe, png)
             chunks.append(text)
-            audit.write(json.dumps({"screen": index, "page": page, "total": total,
+            audit.write(json.dumps({"screen": index, kind: page, "total": total,
                                     "image": png.name, "text": text}, ensure_ascii=False) + "\n")
             audit.flush()
-            if page == total and disabled:
+            if disabled and (page == total or kind == "location"):
                 return "\n\n".join(chunks)
             if disabled:
                 raise ValueError("Kindle reached the end before the advertised final page.")
@@ -263,14 +275,15 @@ def capture_book(title, work, capture, advance, go_to_start, previous, *, wait=t
             # A stalled keypress or transition must never count as a new page.
             for _ in range(4):
                 nxt = stable()
-                if nxt[:3] != current[:3]:
+                if nxt[:3] != current[:3] or nxt[5] != kind:
                     break
                 wait(.4)
             else:
-                if page == total and (nxt[3] or (hundred and nxt[4])):
+                if (page == total or kind == "location") and (nxt[3] or (hundred and nxt[4])):
                     return "\n\n".join(chunks)
                 raise ValueError("Kindle did not advance or confirm its final page. Partial capture retained.")
-            if nxt[0] not in (page, page + 1) or nxt[1] != total:
+            if (nxt[5] != kind or nxt[1] != total or nxt[0] < page
+                    or (kind == "page" and nxt[0] > page + 1)):
                 raise ValueError(f"Page sequence changed from {page}/{total} to {nxt[0]}/{nxt[1]}. Partial capture retained.")
             current = nxt
     raise ValueError("Capture limit reached before the end of the book.")

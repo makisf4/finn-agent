@@ -81,7 +81,7 @@ The skill runs independently of the model selected in Finn's chat settings.
 
 Choose TXT, Markdown, DOCX, PDF, Pages, RTF or ODT, or enter an exact Kindle
 library title. Pages opens a private copy for export. For Kindle, use single-page
-view with a visible page counter and total, and keep the reader in front. macOS
+view with a visible Page or Location counter and total, and keep the reader in front. macOS
 may request Accessibility and Screen Recording access. The workflow retains
 screenshots and an OCR record locally. It stops for inspection if it cannot
 establish the requested edition, page sequence, readable text or end of book.

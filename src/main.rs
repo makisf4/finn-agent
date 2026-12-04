@@ -7,6 +7,7 @@ mod evals;
 mod input;
 #[cfg(test)]
 mod live_evals;
+mod local_resume;
 mod markdown;
 mod orchestrator;
 mod platform;

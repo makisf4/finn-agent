@@ -45,7 +45,19 @@ pub fn read_spreadsheet(path: &Path, max_chars: usize) -> Result<String> {
         ));
         for row in 1..=rows.min(200) {
             let values = (1..=columns.min(50))
-                .map(|column| sheet.formatted_value((column, row)))
+                .map(|column| {
+                    let Some(cell) = sheet.cell((column, row)) else {
+                        return String::new();
+                    };
+                    let formula = cell.formula();
+                    if formula.is_empty() {
+                        cell.formatted_value()
+                    } else if cell.raw_value().is_empty() {
+                        format!("={formula} [no cached value]")
+                    } else {
+                        format!("={formula} [cached: {}]", cell.value())
+                    }
+                })
                 .collect::<Vec<_>>();
             output.push_str(&values.join("\t"));
             output.push('\n');
@@ -76,12 +88,98 @@ pub fn update_spreadsheet(
         let _ = std::fs::remove_file(&temporary);
         return Err(error).context("cannot save workbook");
     }
-    commit_revision_bound_output(&temporary, path, expected_revision)?;
+    drop(book);
+    publish_verified_spreadsheet(&temporary, path, sheet_name, &updates, expected_revision)
+}
+
+fn publish_verified_spreadsheet(
+    temporary: &Path,
+    destination: &Path,
+    sheet_name: &str,
+    updates: &[CellUpdate],
+    expected_revision: Option<&ArtifactRevision>,
+) -> Result<String> {
+    let details = verify_written_cells(temporary, sheet_name, updates).map_err(|error| {
+        let _ = std::fs::remove_file(temporary);
+        anyhow::anyhow!("XLSX_VERIFICATION_FAILED: {error:#}")
+    })?;
+    commit_revision_bound_output(temporary, destination, expected_revision)?;
     Ok(format!(
-        "status: complete\npath: {}\nsheet: {sheet_name}\nupdated_cells: {}",
-        path.display(),
-        updates.len()
+        "status: complete\npath: {}\nsheet: {sheet_name}\nupdated_cells: {count}\nverification: passed\nverified_cells: {count}{details}",
+        destination.display(),
+        count = updates.len()
     ))
+}
+
+fn verify_written_cells(path: &Path, sheet_name: &str, updates: &[CellUpdate]) -> Result<String> {
+    // Staged workbooks end in .tmp, so ensure_input_file's extension check
+    // does not inspect their archive.
+    ensure_input_file(path)?;
+    super::ensure_safe_archive(path)?;
+    let book = reader::xlsx::read(path).context("could not reopen the written workbook")?;
+    let sheet = book
+        .sheet_by_name(sheet_name)
+        .with_context(|| format!("could not read expected worksheet {sheet_name:?}"))?;
+    let mut details = String::new();
+    let mut formulas = 0;
+    for update in updates {
+        let cell = sheet.cell(update.address.as_str());
+        let matches = match &update.value {
+            CellValue::Formula(expected) => {
+                let Some(cell) = cell.filter(|cell| cell.formula() == expected) else {
+                    let elsewhere = sheet
+                        .cells()
+                        .into_iter()
+                        .find(|other| other.formula() == expected);
+                    let location = elsewhere
+                        .map(|other| format!("; same formula found at {}", other.coordinate()))
+                        .unwrap_or_default();
+                    bail!(
+                        "{sheet_name}!{} does not contain the expected formula ={}{location}",
+                        update.address,
+                        clipped(expected.clone(), 160)
+                    );
+                };
+                formulas += 1;
+                if formulas <= 8 {
+                    let cache = if cell.raw_value().is_empty() {
+                        "no cached value".to_owned()
+                    } else {
+                        format!("cached: {}", clipped(cell.value().into_owned(), 80))
+                    };
+                    details.push_str(&format!(
+                        "\n{}: ={} [{cache}]",
+                        update.address,
+                        clipped(expected.clone(), 160)
+                    ));
+                }
+                true
+            }
+            CellValue::Text(value) => cell.is_some_and(|cell| {
+                cell.formula().is_empty()
+                    && cell.data_type() == "s"
+                    && cell.value() == value.as_str()
+            }),
+            CellValue::Number(value) => cell.is_some_and(|cell| {
+                cell.formula().is_empty() && cell.value_number() == Some(*value)
+            }),
+            CellValue::Boolean(value) => cell.is_some_and(|cell| {
+                cell.formula().is_empty()
+                    && cell.raw_value() == &umya_spreadsheet::CellRawValue::Bool(*value)
+            }),
+        };
+        if !matches {
+            bail!(
+                "{sheet_name}!{} does not contain the expected {} value",
+                update.address,
+                update.kind
+            );
+        }
+    }
+    if formulas > 8 {
+        details.push_str(&format!("\nadditional verified formulas: {}", formulas - 8));
+    }
+    Ok(details)
 }
 
 /// Validates a proposed workbook update and returns its exact cell-level effect
@@ -102,7 +200,12 @@ pub fn preview_spreadsheet_updates(
         let sheet = book.sheet_by_name(sheet_name)?;
         updates
             .iter()
-            .map(|update| cell_state(sheet, &update.address))
+            .map(|update| {
+                let kind = sheet
+                    .cell(update.address.as_str())
+                    .map(|cell| cell.data_type().to_owned());
+                (cell_state(sheet, &update.address), kind)
+            })
             .collect::<Vec<_>>()
     };
     apply_updates(book.sheet_by_name_mut(sheet_name)?, &updates);
@@ -110,8 +213,18 @@ pub fn preview_spreadsheet_updates(
     let changes = updates
         .iter()
         .zip(before)
-        .map(|(update, before)| {
-            let after = cell_state(sheet, &update.address);
+        .map(|(update, (mut before, before_type))| {
+            let mut after = cell_state(sheet, &update.address);
+            // Equal displayed text can hide a type change (number 17 -> text "17").
+            if before == after {
+                let after_type = sheet
+                    .cell(update.address.as_str())
+                    .map(|cell| cell.data_type());
+                if before_type.as_deref() != after_type {
+                    before["data_type"] = json!(before_type);
+                    after["data_type"] = json!(after_type);
+                }
+            }
             json!({
                 "cell": update.address,
                 "kind": update.kind,
@@ -301,10 +414,10 @@ fn apply_updates(sheet: &mut Worksheet, updates: &[CellUpdate]) {
     for update in updates {
         let cell = sheet.cell_mut(update.address.as_str());
         match &update.value {
-            CellValue::Text(value) => cell.set_value(value),
+            CellValue::Text(value) => cell.set_value_string(value),
             CellValue::Number(value) => cell.set_value_number(*value),
             CellValue::Boolean(value) => cell.set_value_bool(*value),
-            CellValue::Formula(value) => cell.set_formula(value),
+            CellValue::Formula(value) => cell.set_formula(value).set_formula_result_blank(),
         };
     }
 }
@@ -351,6 +464,85 @@ mod tests {
     }
 
     #[test]
+    fn verifies_typed_updates_and_uncalculated_formula_from_disk() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("expenses.xlsx");
+        let updates = [
+            json!({"cell":"A1","kind":"text","value":"0017"}),
+            json!({"cell":"A2","kind":"text","value":"TRUE"}),
+            json!({"cell":"A3","kind":"text","value":"=1+1"}),
+            json!({"cell":"A4","kind":"text","value":""}),
+            json!({"cell":"B2","kind":"boolean","value":"false"}),
+            json!({"cell":"B3","kind":"number","value":"1.2345678901234567"}),
+            json!({"cell":"B4","kind":"number","value":"0"}),
+            json!({"cell":"B5","kind":"formula","value":"=SUM(B2:B4)"}),
+        ];
+        let result = update_spreadsheet(&path, "Expenses", true, &updates, None).unwrap();
+        assert!(result.contains("verification: passed\nverified_cells: 8"));
+        assert!(result.contains("B5: =SUM(B2:B4) [no cached value]"));
+    }
+
+    #[test]
+    fn misplaced_formula_prevents_publication_and_preserves_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let destination = dir.path().join("expenses.xlsx");
+        let stage = dir.path().join("expenses.tmp");
+        let mut book = new_file_empty_worksheet();
+        book.new_sheet("Expenses")
+            .unwrap()
+            .cell_mut("A1")
+            .set_value("Original");
+        writer::xlsx::write(&book, &destination).unwrap();
+        let original = std::fs::read(&destination).unwrap();
+        let requested =
+            parse_updates(&[json!({"cell":"B5","kind":"formula","value":"=SUM(B2:B4)"})]).unwrap();
+        book.sheet_by_name_mut("Expenses")
+            .unwrap()
+            .cell_mut("B6")
+            .set_formula("SUM(B2:B4)")
+            .set_formula_result_blank();
+        for path in [&destination, &dir.path().join("new.xlsx")] {
+            writer::xlsx::write(&book, &stage).unwrap();
+            let revision = ArtifactRevision::capture(path).unwrap();
+            let error =
+                publish_verified_spreadsheet(&stage, path, "Expenses", &requested, Some(&revision))
+                    .unwrap_err()
+                    .to_string();
+            assert!(error.starts_with("XLSX_VERIFICATION_FAILED:"));
+            assert!(error.contains("Expenses!B5"));
+            assert!(error.contains("same formula found at B6"));
+            assert!(!stage.exists());
+        }
+        assert_eq!(std::fs::read(&destination).unwrap(), original);
+        assert!(!dir.path().join("new.xlsx").exists());
+    }
+
+    #[test]
+    fn reads_offset_formula_with_and_without_numeric_cache() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("offset.xlsx");
+        let updates = [
+            json!({"cell":"B2","kind":"number","value":"1"}),
+            json!({"cell":"B3","kind":"number","value":"0"}),
+            json!({"cell":"B4","kind":"number","value":"-1"}),
+            json!({"cell":"B5","kind":"formula","value":"=SUM(B2:B4)"}),
+        ];
+        update_spreadsheet(&path, "Totals", true, &updates, None).unwrap();
+        let read = || read_spreadsheet(&path, 2000).unwrap();
+        assert!(read().ends_with("\t1\n\t0\n\t-1\n\t=SUM(B2:B4) [no cached value]\n"));
+        let mut book = reader::xlsx::read(&path).unwrap();
+        book.sheet_by_name_mut("Totals")
+            .unwrap()
+            .cell_mut("B5")
+            .set_formula_result_number(0);
+        writer::xlsx::write(&book, &path).unwrap();
+        assert!(read().ends_with("\t=SUM(B2:B4) [cached: 0]\n"));
+        let replacement = json!({"cell": "B5", "kind": "formula", "value": "=MAX(B2:B4)"});
+        update_spreadsheet(&path, "Totals", false, &[replacement], None).unwrap();
+        assert!(read().ends_with("\t=MAX(B2:B4) [no cached value]\n"));
+    }
+
+    #[test]
     fn preview_is_structured_and_never_modifies_the_workbook() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("budget.xlsx");
@@ -387,6 +579,31 @@ mod tests {
         assert_eq!(preview["updates"][1]["before"]["value"], "10");
         assert_eq!(preview["updates"][1]["after"]["formula"], "2*10");
         assert_eq!(std::fs::read(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn preview_detects_type_change_with_identical_display_value() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("numeric.xlsx");
+        update_spreadsheet(
+            &path,
+            "Sheet1",
+            true,
+            &[json!({"cell":"A1","kind":"number","value":"17"})],
+            None,
+        )
+        .unwrap();
+        let preview = preview_spreadsheet_updates(
+            &path,
+            "Sheet1",
+            false,
+            &[json!({"cell":"A1","kind":"text","value":"17"})],
+        )
+        .unwrap();
+        let preview: Value = serde_json::from_str(&preview).unwrap();
+        assert_eq!(preview["changed_cells"], 1);
+        assert_eq!(preview["updates"][0]["before"]["data_type"], "n");
+        assert_eq!(preview["updates"][0]["after"]["data_type"], "s");
     }
 
     #[test]

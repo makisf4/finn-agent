@@ -8,6 +8,23 @@
 
 use std::io::{self, Write};
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Confirmation {
+    Approved,
+    Declined,
+    Unavailable,
+}
+
+impl Confirmation {
+    pub fn from_answer(answer: Option<bool>) -> Self {
+        match answer {
+            Some(true) => Self::Approved,
+            Some(false) => Self::Declined,
+            None => Self::Unavailable,
+        }
+    }
+}
+
 /// How the running session resolves a confirmation request.
 #[derive(Clone)]
 pub enum Confirmer {
@@ -32,40 +49,38 @@ impl Confirmer {
         Self::AutoDeny
     }
 
-    /// Asks the user to approve `action`. Returns `true` only on an explicit
-    /// affirmative answer. `action` should be a short, concrete description of
-    /// the exact side effect (recipient, path, etc.).
-    pub async fn confirm(&self, action: &str) -> bool {
+    /// The action should describe the exact side effect being approved.
+    pub async fn confirm(&self, action: &str) -> Confirmation {
         self.ask(&format!("Confirm {action}?")).await
     }
 
-    /// Asks the user a yes/no `question` verbatim. Returns `true` only on an
-    /// explicit affirmative answer. Non-interactive sessions answer no.
-    pub async fn ask(&self, question: &str) -> bool {
+    pub async fn ask(&self, question: &str) -> Confirmation {
         match self {
             Self::Interactive => prompt_terminal(question.to_owned()).await,
-            Self::AutoDeny => false,
+            Self::AutoDeny => Confirmation::Unavailable,
             Self::Desktop(bridge) => bridge.ask(question).await,
             #[cfg(test)]
-            Self::AutoAllow => true,
+            Self::AutoAllow => Confirmation::Approved,
         }
     }
 }
 
-/// Reads a single yes/no answer from the terminal. Runs the blocking stdin read
-/// on a blocking thread so the async runtime is never stalled.
-async fn prompt_terminal(question: String) -> bool {
+/// Read on a blocking thread so waiting for stdin does not stall the runtime.
+async fn prompt_terminal(question: String) -> Confirmation {
     tokio::task::spawn_blocking(move || {
         print!("\n{question} [y/N] ");
         if io::stdout().flush().is_err() {
-            return false;
+            return Confirmation::Unavailable;
         }
         let mut answer = String::new();
-        if io::stdin().read_line(&mut answer).is_err() {
-            return false;
+        match io::stdin().read_line(&mut answer) {
+            Ok(0) | Err(_) => Confirmation::Unavailable,
+            Ok(_) if matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") => {
+                Confirmation::Approved
+            }
+            Ok(_) => Confirmation::Declined,
         }
-        matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
     })
     .await
-    .unwrap_or(false)
+    .unwrap_or(Confirmation::Unavailable)
 }

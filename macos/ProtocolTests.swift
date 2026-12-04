@@ -1,7 +1,7 @@
 import Foundation
 
 @main struct ProtocolTests {
-    static func main() {
+    static func main() throws {
         let decoder = EngineFrameDecoder()
         let frame = Data("FINN_EVENT {\"event\":\"delta\",\"task_id\":\"task-1\",\"text\":\"Παράδοση\\nnext\"}\n".utf8)
         // Deliberately split at every byte, including multibyte UTF-8 characters.
@@ -55,6 +55,70 @@ import Foundation
         var wrongLocalConfirmation = localConfiguration.events[0]
         wrongLocalConfirmation["vision"] = "declared"
         precondition(finnConfigurationMatches(wrongLocalConfirmation, expected: localPending) == false)
+
+        // A model switch can branch one chat, but only after explicit consent.
+        let transcript = [ChatMessage(role: "user", text: "Question"), ChatMessage(role: "assistant", text: "Reply")]
+        let interruptedChatID = UUID()
+        var partial = ChatMessage(role: "assistant", text: "Unfinished stream")
+        partial.steps = [
+            VisibleTaskStep(index: 1, kind: .write, title: "First file", status: .completed, artifact: nil),
+            VisibleTaskStep(index: 2, kind: .write, title: "Second file", status: .running, artifact: nil),
+        ]
+        let interruption = SavedChat(id: interruptedChatID, updated: Date(), messages: transcript + [partial],
+                                     pendingAnswerID: partial.id)
+        let interruptedDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: interruptedDirectory) }
+        try interruption.write(in: interruptedDirectory)
+        let recovered = try SavedChat.load(from: interruptedDirectory)[0]
+        precondition(recovered.id == interruptedChatID && recovered.pendingAnswerID == partial.id)
+        precondition(recovered.reopenedMessages.last?.receiptStatus == .failed)
+        precondition(recovered.reopenedMessages.last?.steps.map(\.status) == [.completed, .uncertain])
+        precondition(recovered.reopenedMessages.last?.text != partial.text)
+        precondition(recovered.reopenedMessages[1].text == "Reply")
+        let original = SavedChat(id: UUID(), updated: Date(), messages: transcript)
+        let model = "other/model"
+        for choice in [ModelSwitchChoice.newChat, .continueCopy, .cancel] {
+            var asked = false
+            let selected = ModelSwitchChoice.forConfiguration(
+                currentProvider: .openrouter, currentModel: "provider/model", nextProvider: .openrouter,
+                nextModel: model, hasMessages: true
+            ) { destination in
+                precondition(destination == model)
+                asked = true
+                return choice
+            }
+            precondition(asked && selected == choice)
+            let next = selected.nextChat(from: original.messages, model: model)
+            switch choice {
+            case .cancel: precondition(next == nil)
+            case .newChat: precondition(next?.messages.isEmpty == true && next?.id != original.id)
+            case .continueCopy:
+                precondition(next?.id != original.id && next?.messages.map(\.id) == transcript.map(\.id))
+                precondition(next?.title == "other/model · Question")
+                precondition(original.title == "Question")
+                let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                defer { try? FileManager.default.removeItem(at: directory) }
+                try original.write(in: directory)
+                let copy = next!
+                let followup = SavedChat(id: copy.id, updated: Date(),
+                                         messages: copy.messages + [ChatMessage(role: "user", text: "Next")],
+                                         continuationModel: copy.continuationModel)
+                try followup.write(in: directory)
+                let saved = try SavedChat.load(from: directory)
+                precondition(saved.count == 2)
+                precondition(saved.first { $0.id == original.id }?.messages.count == 2)
+                precondition(saved.first { $0.id == copy.id }?.messages.last?.text == "Next")
+            }
+        }
+        for (provider, destination, hasMessages) in [(DesktopProvider.local, model, true),
+                                                     (.openrouter, "provider/model", true),
+                                                     (.openrouter, model, false)] {
+            let selected = ModelSwitchChoice.forConfiguration(
+                currentProvider: .openrouter, currentModel: "provider/model", nextProvider: provider,
+                nextModel: destination, hasMessages: hasMessages
+            ) { _ in preconditionFailure("Unexpected history prompt") }
+            precondition(selected == .newChat)
+        }
 
         let stepFrame = Data("FINN_EVENT {\"event\":\"step\",\"task_id\":\"task-1\",\"index\":1,\"kind\":\"write\",\"title\":\"Create document\",\"status\":\"completed\",\"artifact\":{\"effect\":\"created_or_changed\",\"path\":\"/Users/test/Report.docx\",\"name\":\"Report.docx\"}}\n".utf8)
         precondition(decoder.receive(stepFrame).events.count == 1)
@@ -170,6 +234,6 @@ import Foundation
             selectedPaths: [secondFile]
         )!
         precondition(finnTaskFitsLimit(oversizedComposed) == false)
-        print("Native provider framing, local validation, sanitized receipts, task-path composition, and Apple Mail sender validation passed.")
+        print("Native model switching, provider framing, local validation, sanitized receipts, task-path composition, and Apple Mail sender validation passed.")
     }
 }

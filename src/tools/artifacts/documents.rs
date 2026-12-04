@@ -55,7 +55,15 @@ pub fn create_document(path: &Path, title: &str, content: &str, overwrite: bool)
         let _ = std::fs::remove_file(&temporary);
         return Err(error);
     }
-    commit_output(&temporary, path)?;
+    if overwrite {
+        commit_output(&temporary, path)?;
+    } else {
+        // Publish create-new documents atomically, even if a different
+        // process creates the destination while we are writing the stage.
+        tempfile::TempPath::try_from_path(temporary)?
+            .persist_noclobber(path)
+            .with_context(|| format!("cannot publish new document {}", path.display()))?;
+    }
     let size = std::fs::metadata(path)?.len();
     Ok(format!(
         "status: complete\npath: {}\ntype: {ext}\nbytes: {size}",

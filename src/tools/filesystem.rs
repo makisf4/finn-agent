@@ -62,6 +62,21 @@ pub fn ensure_not_sensitive(path: &Path, home: &Path) -> Result<()> {
 }
 
 fn check_sensitive_path(path: &Path, home: &Path) -> Result<()> {
+    let storage = crate::platform::data_dir(home);
+    for ancestor in path.ancestors() {
+        if ancestor
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("LocalTasks"))
+            && ancestor.parent().is_some_and(|parent| {
+                parent == storage
+                    || crate::platform::file_identity(parent)
+                        .is_some_and(|id| Some(id) == crate::platform::file_identity(&storage))
+            })
+        {
+            bail!("access to Finn's private task checkpoints is blocked");
+        }
+    }
     let relative = path.strip_prefix(home).unwrap_or(path);
     let components = relative
         .components()

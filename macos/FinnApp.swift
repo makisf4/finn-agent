@@ -104,8 +104,23 @@ struct SavedChat: Codable, Identifiable {
     let id: UUID
     let updated: Date
     let messages: [ChatMessage]
+    var continuationModel: String? = nil
+    var pendingAnswerID: UUID? = nil
+
+    var reopenedMessages: [ChatMessage] {
+        guard let pendingAnswerID, let index = messages.lastIndex(where: { $0.id == pendingAnswerID && $0.role == "assistant" }) else { return messages }
+        var result = messages
+        result[index].receiptStatus = .failed
+        result[index].text = "Task interrupted before completion."
+        for step in result[index].steps.indices where result[index].steps[step].status == .running {
+            result[index].steps[step].status = .uncertain
+        }
+        return result
+    }
+
     var title: String {
-        messages.first(where: { $0.role == "user" })?.text.components(separatedBy: .newlines).first ?? "Saved chat"
+        let title = messages.first(where: { $0.role == "user" })?.text.components(separatedBy: .newlines).first ?? "Saved chat"
+        return continuationModel.map { "\($0) · \(title)" } ?? title
     }
 
     func write(in directory: URL) throws {
@@ -524,6 +539,41 @@ func validFinnMailSenderAddress(_ value: String) -> Bool {
     }
 }
 
+enum ModelSwitchChoice {
+    case newChat, continueCopy, cancel
+
+    static func forConfiguration(currentProvider: DesktopProvider, currentModel: String,
+                                 nextProvider: DesktopProvider, nextModel: String, hasMessages: Bool,
+                                 ask: (String) -> ModelSwitchChoice) -> ModelSwitchChoice {
+        guard hasMessages, currentProvider == .openrouter, nextProvider == .openrouter,
+              currentModel != nextModel else { return .newChat }
+        return ask(nextModel)
+    }
+
+    @MainActor static func ask(about model: String) -> ModelSwitchChoice {
+        let alert = NSAlert()
+        alert.messageText = "Switch to \(model)?"
+        alert.informativeText = "Start a new chat, or continue in a copy of this one. Your original stays in Your chats. If you continue, your next message sends earlier user messages and their saved Finn replies to OpenRouter and the provider serving \(model). This can include file paths and private information in those messages."
+        let fresh = alert.addButton(withTitle: "Start New Chat")
+        fresh.keyEquivalent = "\r"
+        alert.addButton(withTitle: "Continue in a Copy")
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return .newChat
+        case .alertSecondButtonReturn: return .continueCopy
+        default: return .cancel
+        }
+    }
+
+    func nextChat(from messages: [ChatMessage], model: String) -> SavedChat? {
+        switch self {
+        case .newChat: return SavedChat(id: UUID(), updated: Date(), messages: [])
+        case .continueCopy: return SavedChat(id: UUID(), updated: Date(), messages: messages, continuationModel: model)
+        case .cancel: return nil
+        }
+    }
+}
+
 struct PendingProviderConfiguration {
     let provider: DesktopProvider
     let model: String
@@ -532,6 +582,7 @@ struct PendingProviderConfiguration {
     let vision: Bool
     let key: String
     let mailSender: String
+    var chatChoice: ModelSwitchChoice = .newChat
 
     var command: [String: Any] {
         switch provider {
@@ -565,6 +616,7 @@ func finnConfigurationMatches(_ event: [String: Any], expected: PendingProviderC
     @Published var messages: [ChatMessage] = []
     @Published private(set) var savedChats: [SavedChat] = []
     private(set) var chatID = UUID()
+    private(set) var continuationModel: String?
     private var needsHistory = false
 
     func openChat(_ chat: SavedChat) {
@@ -572,7 +624,8 @@ func finnConfigurationMatches(_ event: [String: Any], expected: PendingProviderC
         do { try persistConversation() }
         catch { self.error = "Could not save this chat: " + error.localizedDescription; return }
         chatID = chat.id
-        messages = chat.messages
+        continuationModel = chat.continuationModel
+        messages = chat.reopenedMessages
         needsHistory = true
         prompt = ""; selectedPaths = []; error = nil; taskID = nil; answerID = nil
     }
@@ -581,7 +634,7 @@ func finnConfigurationMatches(_ event: [String: Any], expected: PendingProviderC
 
     private func persistConversation() throws {
         guard !messages.isEmpty else { return }
-        let chat = SavedChat(id: chatID, updated: Date(), messages: messages)
+        let chat = SavedChat(id: chatID, updated: Date(), messages: messages, continuationModel: continuationModel, pendingAnswerID: answerID)
         try chat.write(in: historyDirectory)
         savedChats.removeAll { $0.id == chat.id }
         savedChats.insert(chat, at: 0)
@@ -630,13 +683,23 @@ func finnConfigurationMatches(_ event: [String: Any], expected: PendingProviderC
         localBaseURL = defaults.string(forKey: "localBaseURL") ?? defaultLocalBaseURL
         localVision = defaults.object(forKey: "localVision") as? Bool ?? false
         model = savedProvider == .openrouter ? savedOpenRouterModel : savedLocalModel
-        do { savedChats = try SavedChat.load(from: historyDirectory) }
+        do {
+            savedChats = try SavedChat.load(from: historyDirectory)
+            if let latest = savedChats.first, latest.pendingAnswerID != nil || latest.messages.last?.receiptStatus == .cancelled || latest.messages.last?.receiptStatus == .failed {
+                openChat(latest)
+            }
+        }
         catch { self.error = "Could not load chat history: " + error.localizedDescription }
         engine.onEvent = { [weak self] in self?.handle($0) }
         engine.onProtocolFailure = { [weak self] in self?.protocolFailure($0) }
         engine.onExit = { [weak self] in
             guard let self else { return }
-            self.markRunningStepsUncertain()
+            if self.busy {
+                self.markAnswerIncomplete()
+                self.setAnswer("Task interrupted before completion.")
+                self.checkpointChat()
+                self.needsHistory = true
+            }
             self.connected = false; self.busy = false; self.checkingConnection = false
             self.pendingConfiguration = nil; self.approval = nil
             self.taskID = nil; self.answerID = nil
@@ -698,11 +761,16 @@ func finnConfigurationMatches(_ event: [String: Any], expected: PendingProviderC
         guard supportedReasoningEfforts.contains(candidateReasoning) else {
             error = "Choose a supported reasoning effort."; return
         }
+        let choice = ModelSwitchChoice.forConfiguration(
+            currentProvider: provider, currentModel: model, nextProvider: candidateProvider,
+            nextModel: candidateModel, hasMessages: !messages.isEmpty, ask: ModelSwitchChoice.ask
+        )
+        guard choice != .cancel else { return }
         error = nil; checkingConnection = true; connected = false
         pendingConfiguration = PendingProviderConfiguration(
             provider: candidateProvider, model: candidateModel, reasoning: candidateReasoning,
             baseURL: candidateBaseURL, vision: candidateLocalVision,
-            key: candidateProvider == .openrouter ? key : "", mailSender: candidateMailSender
+            key: candidateProvider == .openrouter ? key : "", mailSender: candidateMailSender, chatChoice: choice
         )
         do {
             activity = "Preparing connection check…"
@@ -750,14 +818,10 @@ func finnConfigurationMatches(_ event: [String: Any], expected: PendingProviderC
         answerID = answer.id; taskID = id
         busy = true; activity = "Thinking…"; error = nil
         do {
-            if needsHistory {
-                try persistConversation()
-                try engine.send(["command": "resume_task", "id": id, "text": text,
-                                 "chat": chatID.uuidString, "boundary": userMessage.id.uuidString])
-            } else {
-                checkpointChat()
-                try engine.send(["command": "task", "id": id, "text": text])
-            }
+            try persistConversation()
+            var command = ["command": needsHistory ? "resume_task" : "task", "id": id, "text": text, "chat": chatID.uuidString]
+            if needsHistory { command["boundary"] = userMessage.id.uuidString }
+            try engine.send(command)
             prompt = ""; selectedPaths = []
         } catch { fail(error.localizedDescription) }
     }
@@ -828,11 +892,12 @@ func finnConfigurationMatches(_ event: [String: Any], expected: PendingProviderC
     }
 
     func newConversation() {
-        guard !busy else { return }
+        guard !busy, !checkingConnection else { return }
         do {
             try persistConversation()
             try engine.send(["command": "reset"])
             chatID = UUID()
+            continuationModel = nil
             needsHistory = false
             messages.removeAll(); error = nil; taskID = nil; answerID = nil
             prompt = ""; selectedPaths = []
@@ -852,6 +917,12 @@ func finnConfigurationMatches(_ event: [String: Any], expected: PendingProviderC
         }
     }
 
+    private func markAnswerIncomplete() {
+        markRunningStepsUncertain()
+        guard let index = messages.firstIndex(where: { $0.id == answerID }) else { return }
+        messages[index].receiptStatus = .failed
+    }
+
     private func applyStep(_ event: [String: Any]) -> Bool {
         guard let incoming = visibleTaskStep(from: event, envelope: true),
               let messageIndex = messages.firstIndex(where: { $0.id == answerID }) else { return false }
@@ -869,6 +940,7 @@ func finnConfigurationMatches(_ event: [String: Any], expected: PendingProviderC
             steps.append(incoming)
         }
         messages[messageIndex].steps = steps
+        if incoming.kind == .write && incoming.status.isTerminal { checkpointChat() }
         activity = incoming.status == .running ? incoming.title : "\(incoming.title): \(incoming.status.displayName)"
         return true
     }
@@ -971,12 +1043,14 @@ func finnConfigurationMatches(_ event: [String: Any], expected: PendingProviderC
                 return
             }
             do {
-                if pendingConfiguration != nil {
+                if pendingConfiguration != nil, let next = expected.chatChoice.nextChat(from: messages, model: expected.model) {
                     try persistConversation()
                     try commit(expected)
-                    chatID = UUID()
-                    needsHistory = false
-                    messages.removeAll(); taskID = nil; answerID = nil
+                    chatID = next.id
+                    continuationModel = next.continuationModel
+                    messages = next.messages
+                    needsHistory = !messages.isEmpty
+                    taskID = nil; answerID = nil
                 }
                 pendingConfiguration = nil
                 checkingConnection = false
@@ -1045,7 +1119,7 @@ func finnConfigurationMatches(_ event: [String: Any], expected: PendingProviderC
         }
     }
 
-    private func finish() { checkpointChat(); busy = false; approval = nil; taskID = nil; answerID = nil; activity = connected ? "Ready" : "Disconnected" }
+    private func finish() { busy = false; approval = nil; taskID = nil; answerID = nil; checkpointChat(); activity = connected ? "Ready" : "Disconnected" }
     private func configurationFailed(_ text: String) {
         pendingConfiguration = nil
         checkingConnection = false
@@ -1055,17 +1129,18 @@ func finnConfigurationMatches(_ event: [String: Any], expected: PendingProviderC
         settingsPresented = true
     }
     private func fail(_ text: String) {
-        markRunningStepsUncertain()
+        markAnswerIncomplete()
         error = text
         setAnswer("Task incomplete.\n\n" + text)
         finish()
     }
     private func protocolFailure(_ text: String) {
         engine.stop()
-        markRunningStepsUncertain()
+        markAnswerIncomplete()
         setAnswer("Task incomplete.\n\n" + text)
         connected = false; busy = false; checkingConnection = false
         pendingConfiguration = nil; approval = nil; taskID = nil; answerID = nil
+        checkpointChat()
         activity = "Finn engine needs a restart"
         error = text + " Restart Finn before continuing."
         settingsPresented = true
@@ -1146,7 +1221,8 @@ struct ContentView: View {
     private var elevatedSurface: Color { FinnChatTheme.color(0xffffff, 0x282828, scheme: colorScheme) }
     private var conversationTitle: String {
         guard let text = finn.messages.first(where: { $0.role == "user" })?.text else { return "New chat" }
-        return String(text.split(separator: "\n", maxSplits: 1).first ?? "New chat")
+        let title = String(text.split(separator: "\n", maxSplits: 1).first ?? "New chat")
+        return finn.continuationModel.map { "\($0) · \(title)" } ?? title
     }
     private var sendDisabled: Bool {
         !finn.connected || finn.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

@@ -123,7 +123,7 @@ pub fn definitions() -> Vec<Value> {
         ),
         function(
             "spreadsheet_update",
-            "Create or edit an XLSX worksheet using typed cell updates. Every apply requires the exact preview_token returned by spreadsheet_preview_updates for the same plan and path revision.",
+            "Create or edit an XLSX worksheet. Requires the exact preview_token for the same plan and path revision. Verifies the saved worksheet, addresses, typed values and formulas before publishing the workbook. Does not calculate formulas.",
             object_schema(&[
                 ("path", string_schema("Exact .xlsx workbook path")),
                 ("sheet", string_schema("Worksheet name")),

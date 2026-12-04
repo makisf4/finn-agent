@@ -69,6 +69,16 @@ For cloud use, choose OpenRouter in Settings. On macOS, **Browse OpenRouter mode
 
 On macOS, completed conversations are saved in your local Application Support folder. Select a conversation under **Your chats** to continue it. When you send a follow-up, prior conversation text is shared with the selected model provider as context.
 
+For a desktop task that creates multiple named text files, reopen the original
+chat with the same provider and model and send **Continue** or **Συνέχισε**.
+Finn verifies the saved files against their SHA-256 digests and creates the
+remaining outputs. If a verified file changed or went missing, Finn reports
+the path and stops. A different request in that chat supersedes the saved
+task. This workflow covers 2–16 new TXT, Markdown, CSV, TSV or JSON files
+in Desktop, Documents or Downloads. For example, “Create Desktop/first.txt
+containing FIRST and Desktop/second.txt containing SECOND.”
+
+
 Then speak naturally:
 
 ```text
@@ -274,6 +284,10 @@ Spreadsheet previews are also read-only: they validate the workbook, worksheet,
 cell addresses, value types, formulas, and proposed before/after values in
 memory without creating or replacing a file. Preview authorization does not
 authorize the separate spreadsheet mutation tool.
+During apply, Finn reopens the staged XLSX and checks each planned cell against
+the saved worksheet before publishing the file. A mismatch stops the update.
+The receipt distinguishes a stored formula from a cached result. Excel handles
+recalculation when the workbook is opened.
 File deletion uses Trash and is bound to an explicit filename, quoted name, or
 path basename from the task. Rust independently checks authorization for
 filesystem and artifact writes, email sending, attachment saving, overwriting,

@@ -14,7 +14,7 @@ use crate::agent::Agent;
 use crate::config::{
     Config, DEFAULT_MODEL, ModelKind, ProviderKind, fallback_model_options, model_kind_for_id,
 };
-use crate::tools::{Confirmer, ToolContext};
+use crate::tools::{Confirmation, Confirmer, ToolContext};
 
 const FRAME_PREFIX: &str = "FINN_EVENT ";
 static ENABLED: AtomicBool = AtomicBool::new(false);
@@ -372,7 +372,7 @@ fn assistant_model_ids() -> Vec<String> {
         .collect()
 }
 
-type PendingConfirmation = Option<(u64, oneshot::Sender<bool>)>;
+type PendingConfirmation = Option<(u64, oneshot::Sender<Confirmation>)>;
 
 #[derive(Default)]
 pub struct ConfirmationBridge {
@@ -381,22 +381,22 @@ pub struct ConfirmationBridge {
 }
 
 impl ConfirmationBridge {
-    pub async fn ask(&self, question: &str) -> bool {
+    pub async fn ask(&self, question: &str) -> Confirmation {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let (sender, receiver) = oneshot::channel();
         *self.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some((id, sender));
         emit(json!({"event":"confirmation", "id":id, "question":question}));
-        receiver.await.unwrap_or(false)
+        receiver.await.unwrap_or(Confirmation::Unavailable)
     }
 
-    fn resolve(&self, id: u64, approved: bool) -> bool {
+    fn resolve(&self, id: u64, answer: Option<bool>) -> bool {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         if pending
             .as_ref()
             .is_some_and(|(expected, _)| *expected == id)
             && let Some((_, sender)) = pending.take()
         {
-            let _ = sender.send(approved);
+            let _ = sender.send(Confirmation::from_answer(answer));
             return true;
         }
         false
@@ -471,7 +471,18 @@ fn ensure_command_keys(command: &Value, allowed: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn task_request(command: &Value) -> Result<(&str, &str)> {
+pub(crate) fn valid_chat_id(id: &str) -> bool {
+    id.len() == 36
+        && id.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+}
+
+fn task_request(command: &Value) -> Result<(&str, &str, Option<&str>)> {
     let task = command["text"].as_str().unwrap_or("").trim();
     let id = command["id"].as_str().unwrap_or("");
     if task.is_empty() || task.len() > 64 * 1024 {
@@ -481,7 +492,16 @@ fn task_request(command: &Value) -> Result<(&str, &str)> {
     {
         bail!("Invalid task identifier");
     }
-    Ok((id, task))
+    let chat = match command.get("chat") {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_str()
+                .filter(|id| valid_chat_id(id))
+                .context("Invalid chat identifier")?,
+        ),
+    };
+    Ok((id, task, chat))
 }
 
 /// Bounded reads keep malformed local clients from allocating unlimited lines.
@@ -590,7 +610,7 @@ pub async fn run() -> Result<()> {
                 }
             }
             kind @ ("task" | "resume_task") => {
-                let (id, text) = match task_request(&command) {
+                let (id, text, chat) = match task_request(&command) {
                     Ok(request) => request,
                     Err(error) => {
                         emit(json!({"event":"error","message":error.to_string()}));
@@ -604,15 +624,18 @@ pub async fn run() -> Result<()> {
                     continue;
                 };
                 if kind == "resume_task" {
-                    let chat = command["chat"].as_str().unwrap_or_default();
                     let boundary = command["boundary"].as_str().unwrap_or_default();
-                    if let Err(error) = engine.restore_desktop_chat(chat, boundary, text).await {
+                    if let Err(error) = engine
+                        .restore_desktop_chat(chat.unwrap_or_default(), boundary, text)
+                        .await
+                    {
                         emit(
                             json!({"event":"error","message":format!("Could not restore chat: {error}")}),
                         );
                         continue;
                     }
                 }
+                engine.set_desktop_chat(chat);
                 *TASK_ID.lock().unwrap_or_else(|e| e.into_inner()) = Some(id.to_owned());
                 begin_receipt();
                 emit(json!({"event":"started"}));
@@ -650,7 +673,7 @@ pub async fn run() -> Result<()> {
                                 match incoming["command"].as_str().unwrap_or("") {
                                     "cancel" if incoming["id"].as_str() == Some(id) => { cancelled = true; break; }
                                     "confirm" if incoming["task_id"].as_str() == Some(id) => {
-                                        let approved = incoming["approved"].as_bool() == Some(true);
+                                        let approved = incoming["approved"].as_bool();
                                         if !bridge.resolve(incoming["id"].as_u64().unwrap_or(0), approved) {
                                             emit(json!({"event":"notice","message":"That confirmation is no longer pending."}));
                                         }
@@ -724,6 +747,16 @@ mod tests {
 
     #[test]
     fn desktop_requests_enforce_limits_and_model_kind() {
+        let chat = "FDA5418C-A94A-4AF0-9937-6295E655D7AE";
+        let bound = json!({"command":"task","id":"x","text":"hello","chat":chat});
+        assert_eq!(task_request(&bound).unwrap().2, Some(chat));
+        assert_eq!(
+            task_request(&json!({"id":"x","text":"hello"})).unwrap().2,
+            None
+        );
+        for bad in [json!("../another-chat"), json!(null), json!(42)] {
+            assert!(task_request(&json!({"id":"x","text":"hello","chat":bad})).is_err());
+        }
         assert!(parse_command("[]").is_err());
         assert!(parse_command(&"x".repeat(MAX_COMMAND_BYTES + 1)).is_err());
         assert!(task_request(&json!({"id":"x","text":""})).is_err());
@@ -781,10 +814,10 @@ mod tests {
         let bridge = Arc::new(ConfirmationBridge::default());
         let (sender, receiver) = oneshot::channel();
         *bridge.pending.lock().unwrap() = Some((4, sender));
-        assert!(!bridge.resolve(3, true));
-        assert!(bridge.resolve(4, false));
-        assert!(!receiver.await.unwrap());
-        assert!(!bridge.resolve(4, true));
+        assert!(!bridge.resolve(3, Some(true)));
+        assert!(bridge.resolve(4, Some(false)));
+        assert_eq!(receiver.await.unwrap(), Confirmation::Declined);
+        assert!(!bridge.resolve(4, Some(true)));
         let (sender, receiver) = oneshot::channel();
         *bridge.pending.lock().unwrap() = Some((5, sender));
         bridge.clear();
@@ -999,25 +1032,38 @@ mod tests {
         let authorized = crate::tools::TaskAuthorization::from_task(
             "Overwrite Desktop/existing.txt with CHANGED.",
         );
-        let result = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            let (result, ()) = tokio::join!(
-                context.execute("write_file", &arguments, authorized),
-                async {
-                    loop {
-                        let id = bridge.pending.lock().unwrap().as_ref().map(|(id, _)| *id);
-                        if let Some(id) = id {
-                            assert!(bridge.resolve(id, false));
-                            break;
+        for (answer, expected_message, expected_contents) in [
+            (Some(false), "not confirmed: the user declined", "ORIGINAL"),
+            (
+                None,
+                "not confirmed: confirmation was unavailable",
+                "ORIGINAL",
+            ),
+            (Some(true), "existing.txt", "CHANGED"),
+        ] {
+            let result = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                let (result, ()) = tokio::join!(
+                    context.execute("write_file", &arguments, authorized),
+                    async {
+                        loop {
+                            let id = bridge.pending.lock().unwrap().as_ref().map(|(id, _)| *id);
+                            if let Some(id) = id {
+                                assert!(bridge.resolve(id, answer));
+                                break;
+                            }
+                            tokio::task::yield_now().await;
                         }
-                        tokio::task::yield_now().await;
                     }
-                }
+                );
+                result
+            })
+            .await
+            .unwrap();
+            assert!(result.contains(expected_message), "{result}");
+            assert_eq!(
+                tokio::fs::read_to_string(&path).await.unwrap(),
+                expected_contents
             );
-            result
-        })
-        .await
-        .unwrap();
-        assert!(result.contains("not confirmed"));
-        assert_eq!(tokio::fs::read_to_string(path).await.unwrap(), "ORIGINAL");
+        }
     }
 }

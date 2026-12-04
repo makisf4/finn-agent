@@ -290,6 +290,107 @@ impl TaskAuthorization {
         self
     }
 
+    /// Exact destinations for resumable create-new work. Ambiguous or mixed
+    /// workflows continue through the ordinary agent without a checkpoint.
+    pub(crate) fn local_creation_targets(self, task: &str, home: &Path) -> Vec<PathBuf> {
+        if !(self.allow_file_write || self.allow_artifact_write)
+            || self.allow_overwrite
+            || self.allow_web
+            || self.allow_web_download
+            || self.allow_mail_read
+            || self.allow_mail_send
+            || self.allow_mail_attachment_save
+            || self.allow_trash
+            || self.allow_codex
+            || self.allow_directory_create
+            || self.scoped_writes.enabled
+            || self.content_read_prohibited
+        {
+            return Vec::new();
+        }
+        let text = TaskText::new(task);
+        if text.has_phrase(&[
+            "if",
+            "unless",
+            "copy",
+            "move",
+            "rename",
+            "extract",
+            "from",
+            "αν",
+            "εαν",
+            "εκτος αν",
+            "απο",
+        ]) || text.has_stem(&["αντιγρα", "μετονομα", "μετακιν"])
+        {
+            return Vec::new();
+        }
+        let locations = location_flag_names(self.authorized_location_flags);
+        let mut paths = Vec::new();
+        // Keep quoted filenames together; unquoted spaces delimit filenames.
+        let mut words = Vec::new();
+        let mut current = String::new();
+        let mut quote = None;
+        for c in task.chars() {
+            if quote == Some(c) {
+                words.push(std::mem::take(&mut current));
+                quote = None;
+            } else if quote.is_some() {
+                current.push(c);
+            } else if matches!(c, '"' | '\'' | '`' | '«') && current.is_empty() {
+                quote = Some(if c == '«' { '»' } else { c });
+            } else if c.is_whitespace() || c == ',' || c == ';' {
+                if !current.is_empty() {
+                    words.push(std::mem::take(&mut current));
+                }
+            } else {
+                current.push(c);
+            }
+        }
+        words.push(current);
+        for word in words {
+            let raw = word.trim_matches(|c| matches!(c, '.' | ':' | '(' | ')' | '[' | ']'));
+            if !supported_attachment_name(raw) {
+                continue;
+            }
+            let path = Path::new(raw);
+            let ext = path
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if !matches!(ext.as_str(), "txt" | "md" | "csv" | "tsv" | "json")
+                || raw.chars().any(char::is_control)
+                || raw.contains("..")
+                || raw.contains("://")
+            {
+                return Vec::new();
+            }
+            let resolved = if path.components().count() == 1 {
+                let [location] = locations.as_slice() else {
+                    return Vec::new();
+                };
+                crate::platform::user_dir(home, location).join(path)
+            } else {
+                super::resolve_path(raw, home)
+            };
+            if !["Desktop", "Documents", "Downloads"]
+                .iter()
+                .any(|name| resolved.starts_with(crate::platform::user_dir(home, name)))
+                || super::ensure_not_sensitive(&resolved, home).is_err()
+            {
+                return Vec::new();
+            }
+            if !paths.contains(&resolved) {
+                paths.push(resolved);
+            }
+        }
+        if !(2..=16).contains(&paths.len()) {
+            paths.clear();
+        }
+        paths
+    }
+
     pub fn mark_untrusted(&mut self) {
         self.untrusted_context = true;
     }
@@ -1638,6 +1739,34 @@ fn artifact_page_or_image_suboperation(text: &TaskText) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resumable_tasks_bind_named_local_outputs_in_both_languages() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = |task: &str| {
+            TaskAuthorization::from_task(task).local_creation_targets(task, home.path())
+        };
+        for task in [
+            "Create Desktop/first.txt and Desktop/second.txt",
+            "Δημιούργησε τα first.txt και second.txt στο Desktop",
+        ] {
+            assert_eq!(
+                paths(task),
+                [
+                    home.path().join("Desktop/first.txt"),
+                    home.path().join("Desktop/second.txt")
+                ],
+                "{task}"
+            );
+        }
+        for task in [
+            "Read Desktop/first.txt and Desktop/second.txt",
+            "If approved create Desktop/first.txt and Desktop/second.txt",
+            "Create Desktop/first.txt and Desktop/second.xlsx",
+        ] {
+            assert!(paths(task).is_empty(), "{task}");
+        }
+    }
 
     #[test]
     fn scoped_writes_block_forbidden_unmentioned_and_generic_targets() {

@@ -172,12 +172,30 @@ func openTitle(_ title: String) throws {
         Thread.sleep(forTimeInterval: 0.6)
         nodes = scan(try focused(app))
     }
-    func openMatch(_ nodes: [AXUIElement]) -> Bool {
-        let matches = nodes.filter { labels($0).contains { same($0, title) } }
-        for item in matches where role(item) != kAXTextFieldRole {
+    func openMatch(_ nodes: [AXUIElement]) throws -> Bool {
+        let exact = nodes.filter { role($0) != kAXTextFieldRole && labels($0).contains { same($0, title) } }
+        // Kindle's Mac library cards append author and reading metadata to the title.
+        let cards = nodes.filter { item in
+            guard role(item) == kAXButtonRole else { return false }
+            let values = labels(item)
+            return values.contains { value in
+                guard let separator = value.range(of: title + ", ", options: [.anchored, .caseInsensitive, .widthInsensitive]) else { return false }
+                let suffix = String(value[separator.upperBound...])
+                return suffix.range(of: #"^\d+% read,"#, options: .regularExpression) != nil ||
+                    values.contains { $0.localizedCaseInsensitiveContains("Reading is ") ||
+                                      $0.localizedCaseInsensitiveContains("Book Downloaded") }
+            }
+        }
+        for item in exact + cards {
             var node = item
             for _ in 0..<4 {
-                if press(node) { return true }
+                if press(node) {
+                    for _ in 0..<30 {
+                        if (try? reader(title)) != nil { return true }
+                        Thread.sleep(forTimeInterval: 0.25)
+                    }
+                    throw IntakeError("Kindle opened an item but the reader did not confirm the requested title.")
+                }
                 guard let parent = attr(node, kAXParentAttribute), CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
                 node = unsafeBitCast(parent, to: AXUIElement.self)
                 if role(node) == kAXWindowRole { break }
@@ -185,7 +203,7 @@ func openTitle(_ title: String) throws {
         }
         return false
     }
-    if openMatch(nodes) { return }
+    if try openMatch(nodes) { return }
     if let search = nodes.first(where: { role($0) == kAXTextFieldRole &&
         (string($0,kAXSubroleAttribute) == "AXSearchField" || labels($0).contains { $0.localizedCaseInsensitiveContains("search") }) }) {
         AXUIElementSetAttributeValue(search, kAXFocusedAttribute as CFString, kCFBooleanTrue)
@@ -195,19 +213,38 @@ func openTitle(_ title: String) throws {
         try key(36, app: app)
         for _ in 0..<10 {
             Thread.sleep(forTimeInterval: 0.3)
-            if openMatch(scan(try focused(app))) { return }
+            if try openMatch(scan(try focused(app))) { return }
         }
     }
     throw IntakeError("Could not open an exact library match for ‘\(title)’. Open that edition in Kindle's reader, then retry.")
 }
 
 func reader(_ title: String) throws -> (NSRunningApplication, AXUIElement, [AXUIElement]) {
-    let app = try kindle(), w = try focused(app), nodes = scan(w)
+    let app = try kindle(), w = try focused(app)
+    var nodes = scan(w)
+    func hasButton(_ names: [String]) -> Bool {
+        nodes.contains { role($0) == kAXButtonRole && labels($0).contains { label in names.contains { same(label, $0) } } }
+    }
+    // The Mac reader hides the title when the pointer leaves its toolbar.
+    if !nodes.contains(where: { role($0) == "AXHeading" }) &&
+        hasButton(["Add Bookmark", "Previous Page", "Next Page"]) {
+        var origin = CGPoint.zero, size = CGSize.zero
+        if let position = attr(w, kAXPositionAttribute), let bounds = attr(w, kAXSizeAttribute),
+           CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(bounds) == AXValueGetTypeID(),
+           AXValueGetValue(unsafeBitCast(position, to: AXValue.self), .cgPoint, &origin),
+           AXValueGetValue(unsafeBitCast(bounds, to: AXValue.self), .cgSize, &size) {
+            let toolbar = CGPoint(x: origin.x + size.width / 2, y: origin.y + min(60, size.height / 8))
+            CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: toolbar,
+                    mouseButton: .left)?.postToPid(app.processIdentifier)
+            Thread.sleep(forTimeInterval: 0.35)
+            nodes = scan(try focused(app))
+        }
+    }
     let progress = nodes.contains { labels($0).contains { $0.range(of: #"(?i)(page|σελίδα|location|θέση)\s+\d[\d,]*\s*(of|από|/)\s*\d[\d,]*"#, options: .regularExpression) != nil } }
     let heading = nodes.contains { node in
         ["AXHeading", kAXStaticTextRole].contains(role(node)) && labels(node).contains { same($0, title) }
     }
-    guard titleInWindow(w, title) || (heading && progress) else {
+    guard titleInWindow(w, title) || (heading && (progress || hasButton(["In-book Search", "Close Book"]))) else {
         throw IntakeError("Could not verify the reader is displaying ‘\(title)’. Show the book title and its page or location counter in a single-page Kindle reader.")
     }
     return (app, w, nodes)
@@ -234,11 +271,34 @@ func captureState(_ title: String) throws {
         throw IntakeError("No unique on-screen Kindle reader window matched. Check Screen Recording permission.")
     }
     var counters = Set<String>(), atEnd = false
-    for node in nodes {
-        for label in labels(node) where label.count < 150 {
-            if label.range(of: #"(?i)^\s*(page|σελίδα|location|θέση)\s+\d[\d,]*\s*(of|από|/)\s*\d[\d,]*"#, options: .regularExpression) != nil { counters.insert(label) }
-            if ["Next Page", "Επόμενη σελίδα"].contains(where: { same(label, $0) }) && (attr(node, kAXEnabledAttribute) as? Bool) == false { atEnd = true }
+    func readControls(_ nodes: [AXUIElement]) {
+        for node in nodes {
+            for label in labels(node) where label.count < 150 {
+                if label.range(of: #"(?i)^\s*(page|σελίδα|location|θέση)\s+\d[\d,]*\s*(of|από|/)\s*\d[\d,]*"#, options: .regularExpression) != nil { counters.insert(label) }
+                if ["Next Page", "Επόμενη σελίδα"].contains(where: { same(label, $0) }) && (attr(node, kAXEnabledAttribute) as? Bool) == false { atEnd = true }
+            }
         }
+    }
+    readControls(nodes)
+    // A fresh launch may leave the reader in immersive mode. A single tap
+    // in the centre reveals Kindle's progress footer without turning a page.
+    if counters.isEmpty && nodes.contains(where: { role($0) == kAXButtonRole && labels($0).contains("Add Bookmark") }) {
+        guard app.isActive else { throw IntakeError("Kindle lost focus before showing reading progress.") }
+        let center = CGPoint(x: position.x + size.width / 2, y: position.y + size.height / 2)
+        var hit: AXUIElement?
+        var pid: pid_t = 0
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(center.x), Float(center.y), &hit) == .success,
+              let hit, AXUIElementGetPid(hit, &pid) == .success, pid == app.processIdentifier else {
+            throw IntakeError("Keep the Kindle reader unobstructed to show its progress footer.")
+        }
+        for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+            CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: center,
+                    mouseButton: .left)?.post(tap: .cghidEventTap)
+        }
+        Thread.sleep(forTimeInterval: 0.6)
+        let (_, updatedWindow, updatedNodes) = try reader(title)
+        guard CFEqual(window, updatedWindow) else { throw IntakeError("Kindle changed its reader window.") }
+        readControls(updatedNodes)
     }
     try json(["window": id, "counters": counters.sorted(), "end": atEnd])
 }

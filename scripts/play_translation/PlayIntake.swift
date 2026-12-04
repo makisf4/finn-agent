@@ -309,7 +309,8 @@ func reader(_ title: String) throws -> (NSRunningApplication, AXUIElement, [AXUI
     }
     let readerUI = nodes.contains { ["ReaderView", "PageLocationText", "BluePage"].contains(identifier($0)) ||
         labels($0).contains("In-book Search") }
-    guard titleInWindow(w, title) || (readerUI && (heading || (try? visibleTitleMatches(app, w, title)) == true)) else {
+    let contentsTitle = nodes.contains { identifier($0) == "toc_header_title" && labels($0).contains { matchesTitle($0, title) } }
+    guard contentsTitle || titleInWindow(w, title) || (readerUI && (heading || (try? visibleTitleMatches(app, w, title)) == true)) else {
         throw IntakeError("Could not verify the Kindle reader title. Show the named book and retry.")
     }
     return (app, w, nodes)
@@ -453,7 +454,7 @@ func position(_ title: String, _ bound: Int?) throws {
 
 func beginning(_ title: String, _ bound: Int?) throws {
     let (app, w, nodes) = try preview(title, bound)
-    guard pressNamed(nodes, ["Table of Contents", "Πίνακας περιεχομένων"]) else {
+    guard nodes.contains(where: { identifier($0) == "toc_table_view" }) || pressNamed(nodes, ["Table of Contents", "Πίνακας περιεχομένων"]) else {
         throw IntakeError("Could not open the Kindle table of contents to select Cover.")
     }
     for _ in 0..<20 {
@@ -462,7 +463,14 @@ func beginning(_ title: String, _ bound: Int?) throws {
         if let table = scan(w).first(where: { identifier($0) == "toc_table_view" }),
            pressNamed(scan(table), ["Cover", "Εξώφυλλο"]) {
             Thread.sleep(forTimeInterval: 0.5)
-            let (_, _, opened) = try current(title, bound)
+            var (_, _, opened) = try current(title, bound)
+            if let close = opened.first(where: { identifier($0) == "toc_close_icon" }), press(close) {
+                for _ in 0..<20 {
+                    Thread.sleep(forTimeInterval: 0.15)
+                    (_, _, opened) = try current(title, bound)
+                    if !opened.contains(where: { identifier($0) == "toc_table_view" }) { break }
+                }
+            }
             try leavePreview(app, w, opened)
             try json(["cover": true]); return
         }

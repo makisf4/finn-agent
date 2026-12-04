@@ -157,6 +157,13 @@ func key(_ code: CGKeyCode, app: NSRunningApplication, flags: CGEventFlags = [])
 }
 
 func openTitle(_ title: String) throws {
+    let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
+    guard AXIsProcessTrustedWithOptions(options as CFDictionary) else {
+        throw IntakeError("Grant the requested Accessibility permission in macOS System Settings, then retry Kindle capture.")
+    }
+    guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
+        throw IntakeError("Grant Screen Recording permission in macOS System Settings, then retry Kindle capture.")
+    }
     let app = try kindle(), w = try focused(app)
     if titleInWindow(w, title) || (try? reader(title)) != nil { return }
     var nodes = scan(w)

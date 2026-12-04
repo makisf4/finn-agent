@@ -1,7 +1,7 @@
 import Foundation
 
 @main struct ProtocolTests {
-    static func main() throws {
+    @MainActor static func main() async throws {
         let decoder = EngineFrameDecoder()
         let frame = Data("FINN_EVENT {\"event\":\"delta\",\"task_id\":\"task-1\",\"text\":\"Παράδοση\\nnext\"}\n".utf8)
         // Deliberately split at every byte, including multibyte UTF-8 characters.
@@ -234,6 +234,60 @@ import Foundation
             selectedPaths: [secondFile]
         )!
         precondition(finnTaskFitsLimit(oversizedComposed) == false)
-        print("Native model switching, provider framing, local validation, sanitized receipts, task-path composition, and Apple Mail sender validation passed.")
+        let selected = SelectedTaskPath(path: "/tmp/Δύο πράξεις.docx", kind: .file)
+        precondition(PlayTranslationIntent.parse("Μετάφρασε το θεατρικό έργο στα ελληνικά", selections: [selected])?.file?.path == selected.path)
+        for (request, title) in [
+            ("Μετάφρασε το θεατρικό έργο Η γέφυρα από το Kindle", "Η γέφυρα"),
+            ("Translate the play Night Shift from my Kindle", "Night Shift"),
+            ("Θέλω να μου μεταφράσεις το έργο «Πλατεία» που έχω στο Kindle", "Πλατεία"),
+        ] {
+            let route = PlayTranslationIntent.parse(request, selections: [])
+            precondition(route?.source == .kindle && route?.title == title, "Unexpected translation route for \(request): \(String(describing: route?.title))")
+        }
+        precondition(PlayTranslationIntent.parse("/translate-play", selections: [])?.source == .file)
+        precondition(PlayTranslationIntent.parse("How do I translate a play?", selections: []) == nil)
+        precondition(PlayTranslationIntent.parse("Translate the invoice", selections: []) == nil)
+        let environment = PlayTranslationJob.childEnvironment(["OPENROUTER_API_KEY": "unused", "PATH": "/usr/bin:.:/usr/bin", "PYTHONPATH": "unused"], home: "/tmp/home")
+        precondition(environment["PATH"]?.split(separator: ":").contains("/opt/homebrew/bin") == true)
+        precondition(environment["OPENROUTER_API_KEY"] == nil && environment["PYTHONPATH"] == nil)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let runner = root.appendingPathComponent("runner.py")
+        let play = root.appendingPathComponent("Répétition.txt")
+        try "SCENE I".write(to: play, atomically: true, encoding: .utf8)
+        let job = PlayTranslationJob()
+        job.file = play; job.destination = root
+        let stub = """
+        import argparse, pathlib, sys
+        p = argparse.ArgumentParser()
+        p.add_argument('--file', required=True)
+        p.add_argument('--output', required=True)
+        a = p.parse_args()
+        assert pathlib.Path(a.file).read_text() == 'SCENE I'
+        dest = pathlib.Path(a.output) / 'scene 1'
+        dest.mkdir()
+        print('Output folder: ' + str(dest))
+        print('Έλεγχος σκηνής')
+        sys.exit(3)
+        """
+        try stub.write(to: runner, atomically: true, encoding: .utf8)
+        job.start(resource: runner)
+        let deadline = Date().addingTimeInterval(10)
+        while job.running && Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        precondition(!job.running && job.status.contains("human review"), job.status)
+        precondition(job.progress.contains("Έλεγχος σκηνής") && job.result?.lastPathComponent == "scene 1")
+        try "print('Output folder: /Applications')".write(to: runner, atomically: true, encoding: .utf8)
+        job.start(resource: runner)
+        while job.running && Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        precondition(!job.running && job.result == nil && job.status.contains("valid output folder"))
+        try "import time; print('started', flush=True); time.sleep(20)".write(to: runner, atomically: true, encoding: .utf8)
+        job.start(resource: runner)
+        while !job.progress.contains("started") && Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        precondition(job.running && job.progress.contains("started"))
+        job.stop()
+        while job.running && Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        precondition(!job.running && job.status == "Translation stopped.")
+        print("Native chat, model, provider, receipt, path, mail and play translation checks passed.")
     }
 }

@@ -42,6 +42,8 @@ mkdir -p target/macos-build "$dist_dir"
 build_dir="$(mktemp -d "$PWD/target/macos-build/build-XXXXXXXX")"
 app="$build_dir/Finn.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks"
+mkdir -p "$app/Contents/Resources/play_translation"
+cp scripts/play_translation/{run,intake,translate}.py "$app/Contents/Resources/play_translation/"
 cp macos/Info.plist "$app/Contents/Info.plist"
 cp LICENSE "$app/Contents/Resources/LICENSE.txt"
 cp macos/Help.html "$app/Contents/Resources/Help.html"
@@ -63,6 +65,10 @@ for architecture in "${architectures[@]}"; do
         MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release --locked --target "$rust_target"
         cp "$cargo_target_dir/$rust_target/release/finn" "$build_dir/engine-$architecture"
     fi
+    xcrun swiftc -swift-version 5 -O -target "$architecture-apple-macosx13.0" \
+        -module-cache-path "$build_dir/swift-cache" \
+        -framework AppKit -framework PDFKit -framework Vision -framework ApplicationServices \
+        scripts/play_translation/PlayIntake.swift -o "$build_dir/play-intake-$architecture"
     xcrun swiftc -swift-version 5 -O -parse-as-library -target "$architecture-apple-macosx13.0" \
         -module-cache-path "$build_dir/swift-cache" \
         -framework SwiftUI -framework AppKit -framework Security \
@@ -70,9 +76,11 @@ for architecture in "${architectures[@]}"; do
 done
 if [[ "$arch" == universal ]]; then
     lipo -create "$build_dir/engine-arm64" "$build_dir/engine-x86_64" -output "$app/Contents/MacOS/finn-engine"
+    lipo -create "$build_dir/play-intake-arm64" "$build_dir/play-intake-x86_64" -output "$app/Contents/MacOS/play-intake"
     lipo -create "$build_dir/app-arm64" "$build_dir/app-x86_64" -output "$app/Contents/MacOS/Finn"
 else
     cp "$build_dir/engine-$arch" "$app/Contents/MacOS/finn-engine"
+    cp "$build_dir/play-intake-$arch" "$app/Contents/MacOS/play-intake"
     cp "$build_dir/app-$arch" "$app/Contents/MacOS/Finn"
 fi
 
@@ -90,6 +98,7 @@ xcrun swift-stdlib-tool --copy --scan-executable "$app/Contents/MacOS/Finn" \
     --destination "$app/Contents/Frameworks" --platform macosx
 if [[ "$signing_identity" == "-" ]]; then
     codesign --force --sign - "$app/Contents/MacOS/finn-engine"
+    codesign --force --sign - "$app/Contents/MacOS/play-intake"
     codesign --force --sign - "$app"
     distribution_status=local-testing-only
 else
@@ -99,6 +108,8 @@ else
     done
     codesign --force --timestamp --options runtime --entitlements macos/Finn.entitlements \
         --sign "$signing_identity" "$app/Contents/MacOS/finn-engine"
+    codesign --force --timestamp --options runtime --entitlements macos/Finn.entitlements \
+        --sign "$signing_identity" "$app/Contents/MacOS/play-intake"
     codesign --force --timestamp --options runtime --entitlements macos/Finn.entitlements \
         --sign "$signing_identity" "$app"
     distribution_status=signed-not-notarized

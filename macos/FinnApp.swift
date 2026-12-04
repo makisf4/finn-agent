@@ -1,6 +1,7 @@
 import AppKit
 import Security
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum FinnKeychain {
     private static let defaultService = "org.finnagent.desktop.openrouter"
@@ -650,6 +651,8 @@ func finnConfigurationMatches(_ event: [String: Any], expected: PendingProviderC
     @Published var busy = false
     @Published var connected = false
     @Published var checkingConnection = false
+    let playTranslation = PlayTranslationJob()
+    @Published var translationPresented = false
     @Published var settingsPresented = false
     @Published var keyEntry = ""
     @Published var hasSavedKey = false
@@ -804,7 +807,13 @@ func finnConfigurationMatches(_ event: [String: Any], expected: PendingProviderC
 
     func submit() {
         let rawPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard connected, !busy, !rawPrompt.isEmpty else { return }
+        guard !busy, !rawPrompt.isEmpty else { return }
+        if let intent = PlayTranslationIntent.parse(rawPrompt, selections: selectedPaths) {
+            playTranslation.apply(intent)
+            translationPresented = true
+            return
+        }
+        guard connected else { return }
         guard let text = finnTaskText(prompt: rawPrompt, selectedPaths: selectedPaths) else {
             error = "One selected path contains unsupported control characters. Remove it or rename it before sending."
             return
@@ -1145,7 +1154,7 @@ func finnConfigurationMatches(_ event: [String: Any], expected: PendingProviderC
         error = text + " Restart Finn before continuing."
         settingsPresented = true
     }
-    func shutdown() { checkpointChat(); engine.stop() }
+    func shutdown() { playTranslation.stop(); checkpointChat(); engine.stop() }
 
     func exportConversation() {
         let panel = NSSavePanel()
@@ -1201,6 +1210,242 @@ private struct FinnChromeButtonStyle: ButtonStyle {
 // Select the property wrapper explicitly: the standalone toolchain may not ship SwiftUI macros.
 private typealias FinnViewState<Value> = SwiftUI.State<Value>
 
+enum PlaySource: String, CaseIterable {
+    case file = "File", kindle = "Kindle"
+}
+
+struct PlayTranslationIntent {
+    let source: PlaySource
+    let file: URL?
+    let title: String
+
+    static func parse(_ prompt: String, selections: [SelectedTaskPath]) -> Self? {
+        let cleaned = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = cleaned.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "el"))
+        let isCommand = text == "/translate-play" || text.hasPrefix("/translate-play ")
+        let asksToTranslate = text.range(of: #"^(?:please\s+|can you\s+|(?:θα ηθελα|θελω|μπορει[σς]) να\s+(?:μου\s+)?)?(?:translate|μεταφρασε|μεταφρασει[σς]|μεταφραση)(?:\s|$)"#, options: .regularExpression) != nil
+        let single = selections.count == 1 && selections[0].kind == .file ? URL(fileURLWithPath: selections[0].path) : nil
+        let kindle = text.range(of: #"\bkindle\b"#, options: .regularExpression) != nil
+        let play = text.range(of: #"\b(?:play|playscript|θεατρικο|εργο)\b"#, options: .regularExpression) != nil
+        guard isCommand || (asksToTranslate && (kindle || play || single != nil)) else { return nil }
+
+        let quoted = cleaned.range(of: #"[«“"]([^»”"]+)[»”"]"#, options: .regularExpression)
+            .map { String(cleaned[$0].dropFirst().dropLast()) }
+        if kindle {
+            var title = quoted ?? ""
+            if title.isEmpty {
+                // Capture the original title, preserving its spelling and accents.
+                let patterns = [
+                    #"(?i)(?:\bplay|έργο|εργο|θεατρικό(?:\s+έργο)?)\s+(.+?)\s+(?:(?:from|on|in)\s+(?:my\s+|the\s+)?|(?:που\s+(?:το\s+)?έχω\s+)?(?:από|απο|στο)\s+(?:το\s+)?)(?:Kindle)\b"#,
+                    #"(?i)^(?:translate|μετάφρασε)\s+(.+?)\s+(?:from|on|in|από|στο)\s+(?:my\s+|the\s+|το\s+)?Kindle\b"#,
+                    #"(?i)Kindle\s*[:–-]\s*(.+)$"#,
+                ]
+                for pattern in patterns {
+                    guard let regex = try? NSRegularExpression(pattern: pattern),
+                          let match = regex.firstMatch(in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned)),
+                          let range = Range(match.range(at: 1), in: cleaned) else { continue }
+                    title = String(cleaned[range])
+                    break
+                }
+            }
+            return Self(source: .kindle, file: nil, title: title.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        let typedPath = quoted ?? cleaned.split(whereSeparator: { $0.isWhitespace })
+            .map(String.init).first(where: { $0.hasPrefix("/") && $0 != "/translate-play" || $0.hasPrefix("~/") })
+        let file = single ?? typedPath.flatMap { value -> URL? in
+            let path = (value as NSString).expandingTildeInPath
+            return validFinnTaskPath(path) ? URL(fileURLWithPath: path) : nil
+        }
+        return Self(source: .file, file: file, title: "")
+    }
+}
+
+@MainActor final class PlayTranslationJob: ObservableObject {
+    @Published var source: PlaySource = .file
+    @Published var file: URL?
+    @Published var title = ""
+    @Published var destination: URL?
+    @Published private(set) var progress: [String] = []
+    @Published private(set) var status = ""
+    @Published private(set) var result: URL?
+    @Published private(set) var running = false
+    @Published private(set) var stopping = false
+    private var process: Process?
+
+    var canStart: Bool {
+        !running && destination != nil && (source == .file ? file != nil : !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    static func childEnvironment(_ inherited: [String: String], home: String) -> [String: String] {
+        let permitted = ["TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "CODEX_HOME", "USER", "LOGNAME",
+                         "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"]
+        var result = inherited.filter { permitted.contains($0.key) }
+        let inheritedPaths = (inherited["PATH"] ?? "").split(separator: ":").map(String.init).filter { $0.hasPrefix("/") }
+        let paths = inheritedPaths + ["/opt/homebrew/bin", "/usr/local/bin", home + "/.local/bin",
+                                    home + "/.cargo/bin", "/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin",
+                                    "/Applications/Codex.app/Contents/Resources", "/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+        var seen = Set<String>()
+        result["PATH"] = paths.filter { seen.insert($0).inserted }.joined(separator: ":")
+        result["HOME"] = home
+        result["PYTHONIOENCODING"] = "utf-8"
+        return result
+    }
+
+    func apply(_ intent: PlayTranslationIntent) {
+        guard !running else { return }
+        source = intent.source; file = intent.file; title = intent.title
+        progress = []; status = ""; result = nil
+    }
+
+    func start(resource: URL? = Bundle.main.resourceURL?.appendingPathComponent("play_translation/run.py")) {
+        guard canStart, let destination else { return }
+        guard let resource, FileManager.default.fileExists(atPath: resource.path) else {
+            status = "The play translation runner is missing. Reinstall Finn."; return
+        }
+        let child = Process()
+        let pipe = Pipe()
+        let python = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"]
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+        guard let python else { status = "Install Python 3 to run the translation skill."; return }
+        child.executableURL = URL(fileURLWithPath: python)
+        let input: [String]
+        if source == .file {
+            guard let file else { return }
+            input = ["--file", file.path]
+        } else {
+            input = ["--kindle", title.trimmingCharacters(in: .whitespacesAndNewlines)]
+        }
+        child.arguments = ["-u", resource.path] + input + ["--output", destination.path]
+        child.environment = Self.childEnvironment(ProcessInfo.processInfo.environment, home: FileManager.default.homeDirectoryForCurrentUser.path)
+        child.standardInput = FileHandle.nullDevice
+        child.standardOutput = pipe; child.standardError = pipe
+        result = nil; progress = []; stopping = false
+        do { try child.run() } catch { status = error.localizedDescription; return }
+        process = child; running = true; status = "Translating…"
+        // Drain through EOF before interpreting the exit status so the final report or
+        // actionable error is already visible. Keep complete UTF-8 lines across reads.
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var buffer = Data()
+            let reader = pipe.fileHandleForReading
+            func deliver(_ bytes: Data) {
+                let line = String(decoding: bytes.suffix(8192), as: UTF8.self)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.process === child, !line.isEmpty else { return }
+                    self.receive(line, parent: destination)
+                }
+            }
+            while true {
+                let data = reader.availableData
+                if data.isEmpty { break }
+                buffer.append(data)
+                while let newline = buffer.firstIndex(of: 10) {
+                    deliver(Data(buffer[..<newline]))
+                    buffer.removeSubrange(...newline)
+                }
+                if buffer.count > 8192 { buffer = Data(buffer.suffix(8192)) }
+            }
+            if !buffer.isEmpty { deliver(buffer) }
+            child.waitUntilExit()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.process === child else { return }
+                if self.stopping { self.status = "Translation stopped." }
+                else if (child.terminationStatus == 0 || child.terminationStatus == 3) && self.result == nil {
+                    self.status = "The runner did not report a valid output folder. Check the selected destination."
+                } else if child.terminationStatus == 0 { self.status = "Translation and review complete." }
+                else if child.terminationStatus == 3 { self.status = "Translation saved. The assessment flags passages for human review." }
+                else { self.status = "Translation stopped with an error." }
+                self.running = false; self.stopping = false; self.process = nil
+            }
+        }
+    }
+
+    private func receive(_ line: String, parent: URL) {
+        if line.hasPrefix("Output folder: ") {
+            let path = String(line.dropFirst("Output folder: ".count))
+            let url = URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
+            var directory: ObjCBool = false
+            if (path as NSString).isAbsolutePath,
+               url.deletingLastPathComponent().path == parent.resolvingSymlinksInPath().standardizedFileURL.path,
+               FileManager.default.fileExists(atPath: url.path, isDirectory: &directory), directory.boolValue {
+                result = url
+            }
+        }
+        progress.append(line)
+        if progress.count > 80 { progress.removeFirst() }
+    }
+
+    func stop() {
+        guard let child = process, child.isRunning else { return }
+        stopping = true; status = "Stopping…"
+        let pid = child.processIdentifier
+        if getpgid(pid) == pid { kill(-pid, SIGTERM) } else { child.terminate() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, self.process === child, child.isRunning else { return }
+            if getpgid(pid) == pid { kill(-pid, SIGKILL) } else { kill(pid, SIGKILL) }
+        }
+    }
+}
+
+private struct PlayTranslationView: View {
+    @ObservedObject var job: PlayTranslationJob
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text("Translate a play").font(.title.weight(.semibold))
+                Spacer()
+                Button("Done") { dismiss() }.disabled(job.running)
+            }
+            Text("Translate into Greek and assess each scene with your signed-in Codex CLI. Source text and reviews are sent to OpenAI through Codex.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 12) {
+                Picker("Source", selection: $job.source) {
+                    ForEach(PlaySource.allCases, id: \.self) { source in Text(source.rawValue).tag(source) }
+                }.pickerStyle(.segmented)
+                if job.source == .file {
+                    HStack { Button("Choose play…") { choose(folder: false) }; Text(job.file?.lastPathComponent ?? "PDF, DOCX, Pages or text").lineLimit(1) }
+                } else {
+                    TextField("Kindle library title", text: $job.title).textFieldStyle(.roundedBorder)
+                    Text("Kindle must remain in front during capture. macOS may ask for Screen Recording or Accessibility access.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                HStack { Button("Choose output folder…") { choose(folder: true) }; Text(job.destination?.path ?? "Select a folder for the files").lineLimit(1).truncationMode(.middle) }
+            }.disabled(job.running)
+            if !job.status.isEmpty {
+                HStack { if job.running { ProgressView().controlSize(.small) }; Text(job.status).fontWeight(.medium) }
+            }
+            if !job.progress.isEmpty {
+                ScrollViewReader { reader in
+                    ScrollView {
+                        Text(job.progress.joined(separator: "\n")).font(.system(.caption, design: .monospaced))
+                            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                        Color.clear.frame(height: 1).id("end")
+                    }.frame(height: 125).onChange(of: job.progress) { _ in reader.scrollTo("end") }
+                }
+            }
+            HStack {
+                if let result = job.result { Button("Open output folder") { NSWorkspace.shared.open(result) } }
+                Spacer()
+                if job.running { Button("Stop", action: job.stop).disabled(job.stopping) }
+                else { Button("Translate into Greek") { job.start() }.buttonStyle(.borderedProminent).disabled(!job.canStart) }
+            }
+        }.padding(24).frame(width: 560).interactiveDismissDisabled(job.running)
+    }
+
+    private func choose(folder: Bool) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = folder; panel.canChooseFiles = !folder
+        panel.allowsMultipleSelection = false
+        if !folder {
+            panel.treatsFilePackagesAsDirectories = false
+            panel.allowedContentTypes = ["pdf", "docx", "txt", "pages", "rtf", "md", "odt"].compactMap { UTType(filenameExtension: $0) }
+        }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        if folder { job.destination = url } else { job.file = url }
+    }
+}
+
 struct ContentView: View {
     @EnvironmentObject private var finn: FinnModel
     @Environment(\.colorScheme) private var colorScheme
@@ -1225,7 +1470,8 @@ struct ContentView: View {
         return finn.continuationModel.map { "\($0) · \(title)" } ?? title
     }
     private var sendDisabled: Bool {
-        !finn.connected || finn.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        finn.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || (!finn.connected && PlayTranslationIntent.parse(finn.prompt, selections: finn.selectedPaths) == nil)
     }
 
     var body: some View {
@@ -1250,6 +1496,7 @@ struct ContentView: View {
         .background(surface)
         .onChange(of: finn.busy) { busy in if busy { searchPresented = false } }
         .onChange(of: finn.approval?.id) { approvalID in if approvalID != nil { searchPresented = false } }
+        .sheet(isPresented: $finn.translationPresented) { PlayTranslationView(job: finn.playTranslation) }
         .sheet(isPresented: $searchPresented, onDismiss: finishSearch) { conversationSearch }
         .sheet(isPresented: $finn.settingsPresented) { SettingsView().environmentObject(finn).tint(foreground) }
         .sheet(item: $finn.approval, onDismiss: { finn.confirm(false) }) { request in
@@ -1280,6 +1527,8 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 4) {
                 sidebarButton("New chat", symbol: "square.and.pencil", action: finn.newConversation)
                     .disabled(finn.busy || !finn.connected)
+                sidebarButton("Translate a play", symbol: "theatermasks") { finn.translationPresented = true }
+                    .disabled(finn.busy)
                 sidebarButton("Search conversation", symbol: "magnifyingglass") {
                     searchText = ""; searchPresented = true
                 }
@@ -1363,6 +1612,7 @@ struct ContentView: View {
             }
             Menu {
                 Button("New chat", action: finn.newConversation).disabled(finn.busy || !finn.connected)
+                Button("Translate a play…") { finn.translationPresented = true }.disabled(finn.busy)
                 Button("Search conversation") { searchText = ""; searchPresented = true }
                     .disabled(finn.messages.isEmpty || finn.busy)
                 Button("Save conversation…", action: finn.exportConversation).disabled(finn.messages.isEmpty || finn.busy)
@@ -1437,14 +1687,14 @@ struct ContentView: View {
             if !finn.selectedPaths.isEmpty { selectedPathStrip.padding(.horizontal, 4) }
             ZStack(alignment: .topLeading) {
                 if finn.prompt.isEmpty {
-                    Text(finn.connected ? "Ask anything" : "Set up Finn to get started")
+                    Text(finn.connected ? "Ask anything" : "Translate a play, or connect a model for chat")
                         .foregroundStyle(.secondary).padding(.horizontal, 5).padding(.top, 8)
                         .allowsHitTesting(false)
                 }
                 TextEditor(text: $finn.prompt)
                     .font(.system(size: 15)).frame(height: 56)
                     .scrollContentBackground(.hidden).focused($composerFocused)
-                    .disabled(finn.busy || !finn.connected).accessibilityLabel("Task")
+                    .disabled(finn.busy).accessibilityLabel("Task")
             }
             HStack(spacing: 10) {
                 Menu {
@@ -1454,7 +1704,7 @@ struct ContentView: View {
                     Image(systemName: "plus").font(.system(size: 20, weight: .regular)).frame(width: 30, height: 30)
                 }
                 .menuStyle(.borderlessButton).fixedSize()
-                .disabled(finn.busy || !finn.connected)
+                .disabled(finn.busy)
                 .accessibilityLabel("Add local files or folder").help("Add exact local paths to this task")
                 Button { finn.settingsPresented = true } label: {
                     HStack(spacing: 5) {

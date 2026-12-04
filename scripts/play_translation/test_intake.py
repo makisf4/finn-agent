@@ -1,0 +1,85 @@
+"""Standard library coverage tests with an independent, simulated paged reader."""
+import json
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import intake
+
+
+class Reader:
+    def __init__(self, pages):
+        self.pages = pages
+        self.i = len(pages) - 1
+        self.work = tempfile.TemporaryDirectory()
+        self.path = Path(self.work.name)
+
+    def capture(self, file):
+        p = self.pages[self.i]
+        file.write_bytes(p[2].encode())
+        return p
+
+    def begin(self):
+        self.i = 0
+
+    def previous(self):
+        self.i = max(0, self.i - 1)
+
+    def next(self):
+        self.i = min(self.i + 1, len(self.pages) - 1)
+
+    def extract(self):
+        return intake.capture_book("Play", self.path, self.capture, self.next, self.begin,
+                                   self.previous, wait=lambda _: None)
+
+
+class IntakeTests(unittest.TestCase):
+    def test_txt_preserves_greek_and_docx_runs_and_breaks(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            script = "ΑΝΝΑ\nΜην ανοίξεις."
+            txt = folder / "scene.txt"
+            txt.write_bytes(script.encode("utf-16"))
+            self.assertEqual(intake.extract_file(txt, folder), script)
+            doc = folder / "scene.docx"
+            with zipfile.ZipFile(doc, "w") as archive:
+                archive.writestr("word/document.xml", '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>ΑΝΝΑ</w:t><w:br/><w:t>Μην </w:t></w:r><w:r><w:t>ανοίξεις.</w:t></w:r><w:del><w:r><w:t>omitted</w:t></w:r></w:del></w:p></w:body></w:document>')
+            self.assertEqual(intake.extract_file(doc, folder), script)
+
+    def test_distinct_screens_on_same_printed_page(self):
+        reader = Reader([(1, 2, "First line", False, False), (1, 2, "Second line", False, False),
+                         (2, 2, "Third line", True, True)])
+        self.addCleanup(reader.work.cleanup)
+        self.assertEqual(reader.extract(), "First line\n\nSecond line\n\nThird line")
+        audit = (reader.path / "kindle-pages/pages.jsonl").read_text().splitlines()
+        self.assertEqual([json.loads(r)["page"] for r in audit], [1, 1, 2])
+
+    def test_gap_duplicate_stall_and_missing_start_preserve_partial(self):
+        for frames, expected in [
+            ([(1, 3, "A", False, False), (3, 3, "C", True, True)], "sequence"),
+            ([(1, 2, "A", False, False), (1, 2, "B", False, False), (1, 2, "A", False, False)], "Duplicate"),
+            ([(1, 2, "A", False, False)], "did not advance"),
+            ([(2, 3, "B", False, False)], "beginning"),
+            ([(1, 3, "A", True, False)], "before the advertised"),
+        ]:
+            with self.subTest(expected):
+                reader = Reader(frames)
+                self.addCleanup(reader.work.cleanup)
+                with self.assertRaisesRegex(ValueError, expected):
+                    reader.extract()
+                self.assertTrue((reader.path / "kindle-pages/current.png").is_file())
+
+    def test_ocr_and_accessible_page_counter_must_agree(self):
+        state = json.dumps({"window": 2, "counters": ["Page 1 of 5"], "end": False}).encode()
+        lines = json.dumps([{"text": "ANNA", "top": .4}, {"text": "Page 3 of 5", "top": .93}]).encode()
+        with patch.object(intake, "run", side_effect=[state, b"", state, lines]):
+            with self.assertRaisesRegex(ValueError, "unambiguous"):
+                intake.read_screen("helper", "Play", "output.png")
+
+
+if __name__ == "__main__":
+    unittest.main()

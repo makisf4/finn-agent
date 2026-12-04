@@ -11,7 +11,7 @@
     <key>FinnReleaseVersion</key><string>1.0.0-rc.2</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSAppleEventsUsageDescription</key><string>Finn accesses Apple Mail only when you ask it to find messages, save attachments, or send an email. Sending requires your confirmation.</string>
+    <key>NSAppleEventsUsageDescription</key><string>Finn uses Apple Mail for requested mail tasks and Pages to export a document you choose for translation. Sending email requires your confirmation.</string>
     <key>NSDesktopFolderUsageDescription</key><string>Finn accesses your Desktop to carry out file tasks you request.</string>
     <key>NSDocumentsFolderUsageDescription</key><string>Finn accesses your Documents to carry out document tasks you request.</string>
     <key>NSDownloadsFolderUsageDescription</key><string>Finn accesses your Downloads to find and process files you request.</string>

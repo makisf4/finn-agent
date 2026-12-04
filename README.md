@@ -4,8 +4,33 @@ FinnAgent is a free, open-source desktop assistant for working with local files,
 
 Finn is available under the [MIT License](LICENSE). Compatible local models run without an OpenRouter account or per-request API fees. Optional cloud providers and external tools have their own prices and terms. Third-party dependencies and model weights retain their own licenses.
 
+## Product direction
+
+Finn is intended to be a general-purpose desktop agent. Office work is its
+first application. A user should be able to describe an outcome, give Finn
+access to the relevant material, and get back a checked result. The same
+engine should support office preparation, research and software work from the
+desktop app or CLI, using a local model or an OpenRouter model of the user's choice.
+
+The next milestone is a task that crosses applications. Given a meeting topic,
+a folder and a date range, Finn should find relevant documents and messages,
+reconcile conflicting details, and produce a briefing with decisions, open
+questions and references back to the sources. Test it against a synthetic
+folder and mailbox with a last-minute schedule change. The briefing should
+cite the newer message, flag any unresolved conflict and leave the user with
+a draft they can review.
+
+Use that workflow to identify what other jobs can reuse: a saved goal and its
+completion criteria, tools with declared permissions, and a way to verify
+results. Later milestones include reusable skills, user-editable project
+memory, scheduled tasks and delegation to specialist agents. For a coding
+assignment, for example, Finn should pass the acceptance criteria to a coding
+agent, inspect the changes and run the relevant checks before closing the task.
+The capabilities below describe the current implementation.
+
 ## Capabilities
 
+- Translate theatre scripts into Greek on macOS with the installed Codex CLI, including a comparison with the source and notes on difficult passages
 - Create, inspect, find, read, and write files and folders
 - Choose up to eight local paths in the desktop UI; Windows/Linux also support
   dropping files or folders into the composer. Selected paths are sent as
@@ -45,6 +70,38 @@ an enabled Apple Mail account and includes it in the final approval. macOS will
 request Automation permission the first time Finn accesses Mail.
 Codex delegation is available on macOS and Linux when `codex` is installed and
 discoverable; it is intentionally unavailable on Windows.
+
+## Translate a play into Greek on macOS
+
+Choose **Translate a play** in the sidebar, select a source and an output folder,
+then start the translation. A request such as “Μετάφρασε το θεατρικό έργο στα ελληνικά”
+also opens the skill. It runs the signed-in Codex CLI directly and uses its OpenAI
+connection for translation and editorial review. Extraction and OCR run on the Mac.
+The skill runs independently of the model selected in Finn's chat settings.
+
+Choose TXT, Markdown, DOCX, PDF, Pages, RTF or ODT, or enter an exact Kindle
+library title. Pages opens a private copy for export. For Kindle, use single-page
+view with a visible page counter and total, and keep the reader in front. macOS
+may request Accessibility and Screen Recording access. The workflow retains
+screenshots and an OCR record locally. It stops for inspection if it cannot
+establish the requested edition, page sequence, readable text or end of book.
+
+Each run creates a new folder. It contains the assembled original, a Greek Word
+document, translator's notes and a quality report. A separate Codex session
+compares every passage with the original. A score below 95/100, a missing line,
+a misattributed speaker or a reversed meaning triggers revision. A final review
+checks consistency across the play. After three revisions of a passage, unresolved
+issues are marked for human review. The score is a model estimate of fidelity.
+
+The same standalone workflow is available in the macOS CLI:
+
+```sh
+finn translate-play --file "/path/to/play.pdf" --output "/path/to/translations"
+finn translate-play --kindle "Exact title" --output "/path/to/translations"
+```
+
+The output parent must exist. Exit code 0 means the checks passed, 3 means the
+draft is ready for human review, and 1 indicates an execution failure.
 
 ## Requirements
 

@@ -11,6 +11,7 @@ mod local_resume;
 mod markdown;
 mod orchestrator;
 mod platform;
+mod play_translation;
 mod prompt;
 mod provider;
 mod tools;
@@ -38,6 +39,9 @@ async fn main() {
 
 async fn run() -> Result<()> {
     let args: Vec<String> = env::args().skip(1).collect();
+    if args.first().is_some_and(|arg| arg == "translate-play") {
+        return play_translation::run(&args[1..]);
+    }
     if args.as_slice() == ["--desktop"] {
         return desktop::run().await;
     }

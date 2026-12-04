@@ -633,6 +633,19 @@ func finnConfigurationMatches(_ event: [String: Any], expected: PendingProviderC
     private let historyDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("FinnAgent/Conversations", isDirectory: true)
 
+    func deleteChat(_ id: UUID) throws {
+        if id == chatID {
+            guard !busy && !checkingConnection else { return }
+            if connected { try engine.send(["command": "reset"]) }
+        }
+        let url = historyDirectory.appendingPathComponent(id.uuidString).appendingPathExtension("json")
+        if FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+        }
+        savedChats.removeAll { $0.id == id }
+        if chatID == id { clearConversation() }
+    }
+
     private func persistConversation() throws {
         guard !messages.isEmpty else { return }
         let chat = SavedChat(id: chatID, updated: Date(), messages: messages, continuationModel: continuationModel, pendingAnswerID: answerID)
@@ -910,13 +923,17 @@ func finnConfigurationMatches(_ event: [String: Any], expected: PendingProviderC
         do {
             try persistConversation()
             try engine.send(["command": "reset"])
-            chatID = UUID()
-            continuationModel = nil
-            needsHistory = false
-            messages.removeAll(); error = nil; taskID = nil; answerID = nil
-            prompt = ""; selectedPaths = []
-            activity = "Ready"
+            clearConversation()
         } catch { fail(error.localizedDescription) }
+    }
+
+    private func clearConversation() {
+        chatID = UUID()
+        continuationModel = nil
+        needsHistory = false
+        messages.removeAll(); error = nil; taskID = nil; answerID = nil
+        prompt = ""; selectedPaths = []
+        if connected { activity = "Ready" }
     }
 
     private func setAnswer(_ text: String, append: Bool = false) {
@@ -1769,6 +1786,22 @@ struct ContentView: View {
         }
     }
 
+    private func deleteHistoryEntry(_ action: () throws -> Void) {
+        do { try action() }
+        catch { NSAlert(error: error).runModal() }
+    }
+
+    private func deleteTranslation(_ record: PlayJobRecord) throws {
+        guard !record.active else { return }
+        let url = PlayJobRecord.registry.appendingPathComponent(record.id).appendingPathExtension("json")
+        try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+        records.removeAll { $0.id == record.id }
+        if selectedTranslationID == record.id {
+            selectedTranslationID = nil
+            finn.translationPresented = false
+        }
+    }
+
     private func showTranslation() {
         selectedTranslationID = nil
         finn.translationPresented = true
@@ -1810,6 +1843,10 @@ struct ContentView: View {
                                 finn.translationPresented = false
                                 scrollTarget = finn.messages.first?.id
                             }
+                            .contextMenu {
+                                Button("Delete chat", role: .destructive) { deleteHistoryEntry { try finn.deleteChat(finn.chatID) } }
+                                    .disabled(finn.busy || finn.checkingConnection)
+                            }
                         }
                         ForEach(records) { record in
                             Button {
@@ -1826,10 +1863,17 @@ struct ContentView: View {
                                     Spacer(minLength: 0)
                                 }.padding(.horizontal, 10).frame(height: 44).contentShape(Rectangle())
                             }
+                            .contextMenu {
+                                Button("Delete chat", role: .destructive) { deleteHistoryEntry { try deleteTranslation(record) } }
+                                    .disabled(record.active)
+                            }
                         }
                         ForEach(finn.savedChats.filter { $0.id != finn.chatID }) { chat in
                             sidebarButton(chat.title, symbol: "bubble.left") { finn.translationPresented = false; finn.openChat(chat) }
                                 .disabled(finn.busy || finn.checkingConnection)
+                                .contextMenu {
+                                    Button("Delete chat", role: .destructive) { deleteHistoryEntry { try finn.deleteChat(chat.id) } }
+                                }
                         }
                     }.padding(.horizontal, 8)
                 }

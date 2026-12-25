@@ -1,0 +1,13 @@
+[package]
+name = "zip"
+version = "8.6.0"
+edition = "2024"
+publish = false
+license = "MIT"
+description = "Compatibility re-export of zip 9 for docx-rs and umya-spreadsheet"
+
+[dependencies]
+zip9 = { package = "zip", version = "9.10.1", default-features = false }
+
+[features]
+deflate = ["zip9/deflate"]

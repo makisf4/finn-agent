@@ -294,7 +294,7 @@ fn ensure_safe_archive(path: &Path) -> Result<()> {
             bail!(
                 "artifact archive entry is too large ({} bytes): {}",
                 entry.size(),
-                entry.name()
+                entry.name()?
             );
         }
         expanded = expanded
@@ -306,7 +306,7 @@ fn ensure_safe_archive(path: &Path) -> Result<()> {
                 MAX_ARCHIVE_EXPANDED_BYTES / (1024 * 1024)
             );
         }
-        let name = entry.name().to_ascii_lowercase();
+        let name = entry.name()?.to_ascii_lowercase();
         if name.ends_with(".xml") || name.ends_with(".rels") {
             scan_xml_structure(&mut entry, &name)?;
         }

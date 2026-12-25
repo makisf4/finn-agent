@@ -440,6 +440,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reads_xlsx_with_mixed_case_worksheet_entry() -> Result<()> {
+        // Exercise the indexed-name fallback in the ZIP compatibility adapter.
+        let temp = tempfile::tempdir()?;
+        let source = temp.path().join("source.xlsx");
+        let target = temp.path().join("mixed.xlsx");
+        let mut book = new_file_empty_worksheet();
+        book.new_sheet("Data")
+            .unwrap()
+            .cell_mut("A1")
+            .set_value_string("Sample");
+        writer::xlsx::write(&book, &source)?;
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(source)?)?;
+        let mut output = zip::ZipWriter::new(std::fs::File::create(&target)?);
+        let mut renamed = false;
+        for i in 0..archive.len() {
+            let entry = archive.by_index(i)?;
+            let mut name = entry.name()?.into_owned();
+            if name == "xl/worksheets/sheet1.xml" {
+                name.make_ascii_uppercase();
+                renamed = true;
+            }
+            output.raw_copy_file_rename(entry, name)?;
+        }
+        drop(output.finish()?);
+        assert!(renamed);
+        assert!(read_spreadsheet(&target, 2000)?.contains("Sample"));
+        Ok(())
+    }
+
+    #[test]
     fn creates_updates_and_reads_xlsx() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("budget.xlsx");

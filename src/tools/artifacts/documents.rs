@@ -306,7 +306,7 @@ fn replace_docx_text(input: &Path, output: &Path, find: &str, replacement: &str)
 
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index)?;
-        let name = entry.name().to_owned();
+        let name = entry.name()?.into_owned();
         let options = SimpleFileOptions::default()
             .compression_method(entry.compression())
             .unix_permissions(entry.unix_mode().unwrap_or(0o644));

@@ -131,7 +131,7 @@ pub fn package(path: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
         }
         let mut bytes = Vec::new();
         entry.read_to_end(&mut bytes)?;
-        entries.insert(entry.name().to_owned(), bytes);
+        entries.insert(entry.name()?.into_owned(), bytes);
     }
     Ok(entries)
 }

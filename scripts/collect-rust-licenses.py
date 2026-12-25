@@ -14,12 +14,16 @@ parser.add_argument(
     action="store_true",
     help="record missing license texts as public-distribution blockers instead of failing",
 )
+parser.add_argument("--model-files", action="store_true")
 args = parser.parse_args()
 
 targets = args.targets or ["aarch64-apple-darwin", "x86_64-apple-darwin"]
 cargo_scope = []
 if args.manifest_path:
     cargo_scope = ["--manifest-path", str(args.manifest_path.resolve())]
+
+if args.model_files:
+    cargo_scope += ["--no-default-features", "--features", "model-files"]
 
 metadata = json.loads(subprocess.check_output(
     ["cargo", "metadata", "--locked", "--format-version", "1", *cargo_scope],

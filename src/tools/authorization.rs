@@ -449,6 +449,7 @@ impl TaskAuthorization {
         if matches!(
             name,
             "read_file"
+                | "file_analyze"
                 | "artifact_read"
                 | "spreadsheet_preview_updates"
                 | "document_preview_replace_text"
@@ -479,7 +480,7 @@ impl TaskAuthorization {
             {
                 Ok(())
             }
-            "read_file" | "artifact_read"
+            "file_analyze" | "read_file" | "artifact_read"
                 if self.allow_file_content_read
                     && (!self.untrusted_context || self.authorized_attachment_count > 0) =>
             {
@@ -499,7 +500,8 @@ impl TaskAuthorization {
             "download_url" if self.allow_web_download => Ok(()),
             "write_file" if self.allow_file_write => Ok(()),
             "create_directory" if self.allow_directory_create => Ok(()),
-            "document_create"
+            "file_generate"
+            | "document_create"
             | "document_replace_text"
             | "spreadsheet_update"
             | "pdf_replace_text"
@@ -964,6 +966,14 @@ impl ParsedIntent {
             || (transfer_action && directory_reference);
         let artifact_reference =
             text.has_phrase(&[
+                "excel",
+                "word",
+                "pptx",
+                "presentation",
+                "powerpoint",
+                "παρουσιαση",
+                "csv",
+                "tsv",
                 "docx",
                 "document",
                 "documents",
@@ -1383,8 +1393,8 @@ impl TaskText {
     /// True if any token ends with a supported artifact/file extension.
     fn has_file_extension(&self) -> bool {
         const EXTENSIONS: &[&str] = &[
-            ".txt", ".docx", ".pdf", ".xlsx", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".tif",
-            ".tiff",
+            ".txt", ".docx", ".pdf", ".xlsx", ".pptx", ".png", ".jpg", ".jpeg", ".gif", ".webp",
+            ".tif", ".tiff", ".csv", ".tsv",
         ];
         self.tokens.iter().any(|token| {
             EXTENSIONS
@@ -1475,9 +1485,9 @@ fn extract_attachment_hashes(task: &str) -> ([u64; 8], u8) {
             .trim_matches(|character: char| matches!(character, '.' | '-' | '_'))
             .to_ascii_lowercase();
         let supported = [
-            ".txt", ".docx", ".pdf", ".xlsx", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".tif",
-            ".tiff", ".csv", ".tsv", ".zip", ".md", ".json", ".xml", ".html", ".css", ".js", ".rs",
-            ".py",
+            ".txt", ".docx", ".pdf", ".xlsx", ".pptx", ".png", ".jpg", ".jpeg", ".gif", ".webp",
+            ".tif", ".tiff", ".csv", ".tsv", ".zip", ".md", ".json", ".xml", ".html", ".css",
+            ".js", ".rs", ".py",
         ]
         .iter()
         .any(|extension| name.ends_with(extension));
@@ -1580,9 +1590,9 @@ fn attachment_path_candidates(task: &str) -> Vec<&str> {
 fn supported_attachment_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     [
-        ".txt", ".docx", ".pdf", ".xlsx", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".tif",
-        ".tiff", ".csv", ".tsv", ".zip", ".md", ".json", ".xml", ".html", ".css", ".js", ".rs",
-        ".py",
+        ".txt", ".docx", ".pdf", ".xlsx", ".pptx", ".png", ".jpg", ".jpeg", ".gif", ".webp",
+        ".tif", ".tiff", ".csv", ".tsv", ".zip", ".md", ".json", ".xml", ".html", ".css", ".js",
+        ".rs", ".py",
     ]
     .iter()
     .any(|extension| lower.ends_with(extension))

@@ -53,6 +53,19 @@ pub fn definitions() -> Vec<Value> {
                 ),
             ]),
         ),
+        #[cfg(all(target_os = "macos", feature = "model-files"))]
+        function(
+            "file_analyze",
+            "Run isolated Python on read-only input copies. Print the answer or checks. No file is published.",
+            file_schema(false),
+        ),
+        #[cfg(all(target_os = "macos", feature = "model-files"))]
+        function(
+            "file_generate",
+            "Use isolated Python to create one NEW file. Reopen it and assert requested properties. Originals cannot be overwritten.",
+            file_schema(true),
+        ),
+        #[cfg(any(test, feature = "native-office"))]
         function(
             "artifact_read",
             "Inspect or extract content from TXT, DOCX, XLSX, PDF, PNG, JPEG, GIF, WEBP, or TIFF files. Returns text, workbook cells, PDF text, or image metadata.",
@@ -64,6 +77,7 @@ pub fn definitions() -> Vec<Value> {
                 ),
             ]),
         ),
+        #[cfg(any(test, feature = "native-office"))]
         function(
             "document_create",
             "Create a TXT or basic styled DOCX document from a title and plain-text paragraphs.",
@@ -83,6 +97,7 @@ pub fn definitions() -> Vec<Value> {
                 ),
             ]),
         ),
+        #[cfg(any(test, feature = "native-office"))]
         function(
             "document_preview_replace_text",
             "Preview an exact TXT or DOCX text replacement, including its replacement count and source revision, without writing output. Pass the returned preview_token unchanged to document_replace_text.",
@@ -100,6 +115,7 @@ pub fn definitions() -> Vec<Value> {
                 ),
             ]),
         ),
+        #[cfg(any(test, feature = "native-office"))]
         function(
             "document_replace_text",
             "Apply an exact TXT or DOCX replacement previously validated by document_preview_replace_text. The input and output must still match the previewed revisions. DOCX formatting outside the replacement is preserved.",
@@ -121,6 +137,7 @@ pub fn definitions() -> Vec<Value> {
                 ),
             ]),
         ),
+        #[cfg(any(test, feature = "native-office"))]
         function(
             "spreadsheet_update",
             "Create or edit an XLSX worksheet. Requires the exact preview_token for the same plan and path revision. Verifies the saved worksheet, addresses, typed values and formulas before publishing the workbook. Does not calculate formulas.",
@@ -138,6 +155,7 @@ pub fn definitions() -> Vec<Value> {
                 ),
             ]),
         ),
+        #[cfg(any(test, feature = "native-office"))]
         function(
             "spreadsheet_preview_updates",
             "Validate proposed XLSX cell updates and return a structured before/after plan, SHA-256 revision, and preview_token without modifying a file. Pass the token unchanged to spreadsheet_update with the exact same plan.",
@@ -151,6 +169,7 @@ pub fn definitions() -> Vec<Value> {
                 ("updates", spreadsheet_updates_schema()),
             ]),
         ),
+        #[cfg(any(test, feature = "native-office"))]
         function(
             "pdf_replace_text",
             "Replace text encoded in PDF text drawing operations. Use page_number 0 for all pages. Complex or outlined text may not be replaceable.",
@@ -169,6 +188,7 @@ pub fn definitions() -> Vec<Value> {
                 ),
             ]),
         ),
+        #[cfg(any(test, feature = "native-office"))]
         function(
             "pdf_transform_pages",
             "Remove or rotate selected PDF pages while preserving the rest of the document.",
@@ -193,6 +213,7 @@ pub fn definitions() -> Vec<Value> {
                 ),
             ]),
         ),
+        #[cfg(any(test, feature = "native-office"))]
         function(
             "image_transform",
             "Convert, resize, crop, rotate, flip, or grayscale PNG, JPEG, GIF, WEBP, and TIFF still images.",
@@ -460,6 +481,29 @@ pub fn definitions() -> Vec<Value> {
     definitions
 }
 
+#[cfg(all(target_os = "macos", feature = "model-files"))]
+fn file_schema(write: bool) -> Value {
+    let mut fields = vec![
+        (
+            "paths",
+            array_schema(
+                "Up to 8 approved input paths in order. Use [] for a new file without inputs.",
+            ),
+        ),
+        (
+            "code",
+            string_schema(
+                "Python 3.12 source, no Markdown. inputs is a list of staged filename strings. output is a filename string for generation or None for analysis. Use stdlib, openpyxl, xlsxwriter, docx, pptx, pypdf, reportlab, PIL, defusedxml. No network, subprocesses, shell or installs. Use scratch/ for temporary files.",
+            ),
+        ),
+    ];
+    if write {
+        fields.push(("verify", string_schema("Separate Python source run in a fresh sandbox. Reopen inputs[0] (the candidate), assert expected content and structure, then print only OK. output is None.")));
+        fields.push(("path", string_schema("New output in Desktop, Documents or Downloads. Supported: docx, xlsx, pptx, pdf, txt, csv, tsv, json, md, png, jpg, jpeg, webp, gif, tiff.")));
+    }
+    object_schema(&fields)
+}
+
 fn function(name: &str, description: &str, parameters: Value) -> Value {
     json!({
         "type": "function",
@@ -511,6 +555,7 @@ fn array_schema(description: &str) -> Value {
     })
 }
 
+#[cfg(any(test, feature = "native-office"))]
 fn integer_array_schema(description: &str) -> Value {
     json!({
         "type": "array",
@@ -519,6 +564,7 @@ fn integer_array_schema(description: &str) -> Value {
     })
 }
 
+#[cfg(any(test, feature = "native-office"))]
 fn spreadsheet_updates_schema() -> Value {
     json!({
         "type": "array",
@@ -550,7 +596,11 @@ mod tests {
     fn all_tool_schemas_are_strict_and_named() {
         let tools = definitions();
         let expected = if cfg!(target_os = "macos") {
-            27
+            if cfg!(feature = "model-files") {
+                29
+            } else {
+                27
+            }
         } else if cfg!(target_os = "windows") {
             19
         } else {

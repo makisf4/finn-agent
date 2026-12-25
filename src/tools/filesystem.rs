@@ -32,7 +32,15 @@ struct TraversalCancellationProbe {
 static TRAVERSAL_CANCELLATION_PROBE: std::sync::Mutex<Option<TraversalCancellationProbe>> =
     std::sync::Mutex::new(None);
 
-const SENSITIVE_COMPONENTS: &[&str] = &[".ssh", ".gnupg", ".aws", ".pki", ".kube", ".azure"];
+const SENSITIVE_COMPONENTS: &[&str] = &[
+    "finnfileruntime-v1",
+    ".ssh",
+    ".gnupg",
+    ".aws",
+    ".pki",
+    ".kube",
+    ".azure",
+];
 const SENSITIVE_FILES: &[&str] = &[
     ".zshrc",
     ".bashrc",

@@ -7,6 +7,8 @@ signing_identity="${FINN_SIGNING_IDENTITY:--}"
 notary_profile="${FINN_NOTARY_PROFILE:-}"
 public=false
 app_only=false
+model_files=false
+features=()
 package_channel="${FINN_PACKAGE_CHANNEL:-}"
 if [[ -n "$package_channel" ]] && [[ ! "$package_channel" =~ ^[A-Za-z0-9_-]+$ ]]; then
     echo "FINN_PACKAGE_CHANNEL must be a simple folder name." >&2
@@ -17,13 +19,22 @@ if [[ -n "$package_channel" ]]; then dist_dir="$dist_dir/$package_channel"; fi
 for argument in "$@"; do
     case "$argument" in
         --public) public=true ;;
+        --model-files) model_files=true ;;
         --app-only) app_only=true ;;
         --universal) arch=universal ;;
         --arm64) arch=arm64 ;;
         --intel) arch=x86_64 ;;
-        *) echo "Usage: scripts/build-macos.sh [--arm64|--intel|--universal] [--public] [--app-only]" >&2; exit 2 ;;
+        *) echo "Usage: scripts/build-macos.sh [--arm64|--intel|--universal] [--public] [--app-only] [--model-files]" >&2; exit 2 ;;
     esac
 done
+if $model_files; then
+    $app_only || { echo "Use --model-files with --app-only" >&2; exit 2; }
+    features=(--no-default-features --features model-files)
+    test -x "$HOME/Library/Application Support/FinnFileRuntime-v1/bin/python3.12" || {
+        echo "Run scripts/setup-file-runtime.sh first" >&2
+        exit 1
+    }
+fi
 if $app_only && $public; then
     echo "--app-only is for local installations." >&2
     exit 2
@@ -45,7 +56,12 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Framewor
 cp macos/Info.plist "$app/Contents/Info.plist"
 cp LICENSE "$app/Contents/Resources/LICENSE.txt"
 cp macos/Help.html "$app/Contents/Resources/Help.html"
-python3 scripts/collect-rust-licenses.py "$app/Contents/Resources/THIRD-PARTY-NOTICES.txt"
+if $model_files; then
+    cp runtime/Help.html "$app/Contents/Resources/Help.html"
+    python3 scripts/collect-rust-licenses.py --model-files "$app/Contents/Resources/THIRD-PARTY-NOTICES.txt"
+else
+    python3 scripts/collect-rust-licenses.py "$app/Contents/Resources/THIRD-PARTY-NOTICES.txt"
+fi
 printf 'APPL????' > "$app/Contents/PkgInfo"
 
 for architecture in "${architectures[@]}"; do
@@ -57,10 +73,10 @@ for architecture in "${architectures[@]}"; do
     cargo_target_dir="${CARGO_TARGET_DIR:-$PWD/target}"
     if $app_only && [[ "$architecture" == "$(uname -m)" ]]; then
         CARGO_PROFILE_RELEASE_STRIP="${CARGO_PROFILE_RELEASE_STRIP:-none}" \
-            MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release --locked
+            MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release --locked ${features[@]+"${features[@]}"}
         cp "$cargo_target_dir/release/finn" "$build_dir/engine-$architecture"
     else
-        MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release --locked --target "$rust_target"
+        MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release --locked ${features[@]+"${features[@]}"} --target "$rust_target"
         cp "$cargo_target_dir/$rust_target/release/finn" "$build_dir/engine-$architecture"
     fi
     xcrun swiftc -swift-version 5 -O -parse-as-library -target "$architecture-apple-macosx13.0" \

@@ -1,0 +1,7 @@
+openpyxl
+python-docx
+pypdf
+reportlab
+pillow
+python-pptx
+defusedxml

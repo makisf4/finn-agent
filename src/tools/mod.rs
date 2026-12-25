@@ -1,14 +1,19 @@
+#[cfg(any(test, feature = "native-office"))]
 mod artifacts;
 mod authorization;
 mod codex;
 mod confirm;
+#[cfg(all(target_os = "macos", feature = "model-files"))]
+mod file_worker;
 mod filesystem;
 mod mail;
 mod schema;
 mod sysinfo;
 mod web;
 
-use std::collections::{HashMap, HashSet};
+#[cfg(any(test, feature = "native-office"))]
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::env;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -18,6 +23,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 const MAX_TOOL_PATH_BYTES: usize = 4_096;
+#[cfg(any(test, feature = "native-office"))]
 const MAX_PDF_PAGE_NUMBERS: usize = 1_000;
 
 pub use authorization::TaskAuthorization;
@@ -45,6 +51,7 @@ pub struct ToolContext {
     task_actions: Arc<Mutex<Vec<Value>>>,
     /// Exact preview plans and source revisions that may be consumed once by
     /// their corresponding mutation during the current user task.
+    #[cfg(any(test, feature = "native-office"))]
     revision_previews: Arc<Mutex<HashMap<String, RevisionPreview>>>,
     #[cfg(test)]
     synthetic_only: bool,
@@ -52,6 +59,7 @@ pub struct ToolContext {
     evaluation_events: Arc<Mutex<Vec<Value>>>,
 }
 
+#[cfg(any(test, feature = "native-office"))]
 #[derive(Clone, Debug)]
 struct RevisionPreview {
     operation: &'static str,
@@ -141,6 +149,7 @@ impl ToolContext {
             task_created_files: Arc::new(Mutex::new(HashSet::new())),
             mail_send_attempts: Arc::new(Mutex::new(0)),
             task_actions: Arc::new(Mutex::new(Vec::new())),
+            #[cfg(any(test, feature = "native-office"))]
             revision_previews: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(test)]
             synthetic_only: false,
@@ -192,7 +201,7 @@ impl ToolContext {
         for definition in definitions().into_iter().filter(|definition| {
             matches!(
                 definition["name"].as_str(),
-                Some("read_file" | "artifact_read")
+                Some("read_file" | "artifact_read" | "file_analyze")
             )
         }) {
             if !available
@@ -221,6 +230,7 @@ impl ToolContext {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
+        #[cfg(any(test, feature = "native-office"))]
         self.revision_previews
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -277,6 +287,7 @@ impl ToolContext {
         })
     }
 
+    #[cfg(any(test, feature = "native-office"))]
     fn record_revision_preview(
         &self,
         operation: &'static str,
@@ -308,6 +319,7 @@ impl ToolContext {
         Ok(token)
     }
 
+    #[cfg(any(test, feature = "native-office"))]
     fn consume_revision_preview(
         &self,
         token: &str,
@@ -362,8 +374,8 @@ impl ToolContext {
     /// can be recorded as task provenance.
     fn creation_target(&self, name: &str, args: &Value) -> Option<PathBuf> {
         let argument = match name {
-            "write_file" | "document_create" | "spreadsheet_update" | "create_directory"
-            | "download_url" => "path",
+            "file_generate" | "write_file" | "document_create" | "spreadsheet_update"
+            | "create_directory" | "download_url" => "path",
             "document_replace_text"
             | "pdf_replace_text"
             | "pdf_transform_pages"
@@ -445,7 +457,8 @@ impl ToolContext {
         });
         let mutation = matches!(
             name,
-            "write_file"
+            "file_generate"
+                | "write_file"
                 | "create_directory"
                 | "move_to_trash"
                 | "download_url"
@@ -479,7 +492,7 @@ impl ToolContext {
             actions[index] = json!({
                 "tool": name,
                 "status": if result.starts_with("ERROR:") { "failed" } else { "completed" },
-                "detail": result.chars().take(1000).collect::<String>(),
+                "detail": if name == "file_generate" && result.starts_with("ERROR:") { "File generation failed".to_owned() } else { result.chars().take(1000).collect::<String>() },
             });
         }
         #[cfg(test)]
@@ -610,6 +623,8 @@ impl ToolContext {
             } else if !self.created_by_task(&path) || !authorization.permits_task_output_read() {
                 authorization.require_tool(name)?;
             }
+        } else if name == "file_analyze" && authorization.permits_task_output_read() {
+            // Each input is separately authorized in the worker dispatcher.
         } else {
             authorization.require_tool(name)?;
         }
@@ -666,12 +681,18 @@ impl ToolContext {
                 self.require_read(authorization, &path, true)?;
                 filesystem::read_file(&path, required_u64(&args, "max_bytes")? as usize).await
             }
+            #[cfg(all(target_os = "macos", feature = "model-files"))]
+            "file_analyze" | "file_generate" => {
+                self.run_file_worker(name, &args, authorization).await
+            }
+            #[cfg(any(test, feature = "native-office"))]
             "artifact_read" => {
                 let path = self.path_arg(&args)?;
                 filesystem::ensure_not_sensitive(&path, &self.home)?;
                 self.require_read(authorization, &path, true)?;
                 artifacts::read_artifact(&path, required_u64(&args, "max_chars")? as usize)
             }
+            #[cfg(any(test, feature = "native-office"))]
             "spreadsheet_preview_updates" => {
                 let path = self.path_arg(&args)?;
                 filesystem::ensure_not_sensitive(&path, &self.home)?;
@@ -700,6 +721,7 @@ impl ToolContext {
                 preview["preview_token"] = json!(token);
                 Ok(serde_json::to_string(&preview)?)
             }
+            #[cfg(any(test, feature = "native-office"))]
             "document_preview_replace_text" => {
                 let input = self.named_path_arg(&args, "input_path")?;
                 let output = self.named_path_arg(&args, "output_path")?;
@@ -745,6 +767,7 @@ impl ToolContext {
                 preview["preview_token"] = json!(token);
                 Ok(serde_json::to_string(&preview)?)
             }
+            #[cfg(any(test, feature = "native-office"))]
             "document_create" => {
                 let path = self.path_arg(&args)?;
                 filesystem::ensure_not_sensitive(&path, &self.home)?;
@@ -763,6 +786,7 @@ impl ToolContext {
                     required_bool(&args, "overwrite")?,
                 )
             }
+            #[cfg(any(test, feature = "native-office"))]
             "document_replace_text" => {
                 let input = self.named_path_arg(&args, "input_path")?;
                 let output = self.named_path_arg(&args, "output_path")?;
@@ -800,6 +824,7 @@ impl ToolContext {
                     revisions.get(1),
                 )
             }
+            #[cfg(any(test, feature = "native-office"))]
             "spreadsheet_update" => {
                 let path = self.path_arg(&args)?;
                 filesystem::ensure_not_sensitive(&path, &self.home)?;
@@ -831,6 +856,7 @@ impl ToolContext {
                     revisions.first(),
                 )
             }
+            #[cfg(any(test, feature = "native-office"))]
             "pdf_replace_text" => {
                 let input = self.named_path_arg(&args, "input_path")?;
                 let output = self.named_path_arg(&args, "output_path")?;
@@ -854,6 +880,7 @@ impl ToolContext {
                     required_bool(&args, "overwrite")?,
                 )
             }
+            #[cfg(any(test, feature = "native-office"))]
             "pdf_transform_pages" => {
                 let input = self.named_path_arg(&args, "input_path")?;
                 let output = self.named_path_arg(&args, "output_path")?;
@@ -877,6 +904,7 @@ impl ToolContext {
                     required_bool(&args, "overwrite")?,
                 )
             }
+            #[cfg(any(test, feature = "native-office"))]
             "image_transform" => {
                 let input = self.named_path_arg(&args, "input_path")?;
                 let output = self.named_path_arg(&args, "output_path")?;
@@ -1209,6 +1237,7 @@ fn required_u64(args: &Value, name: &str) -> Result<u64> {
         .with_context(|| format!("missing integer argument: {name}"))
 }
 
+#[cfg(any(test, feature = "native-office"))]
 fn required_u32(args: &Value, name: &str) -> Result<u32> {
     let value = required_u64(args, name)?;
     u32::try_from(value).with_context(|| {
@@ -1219,6 +1248,7 @@ fn required_u32(args: &Value, name: &str) -> Result<u32> {
     })
 }
 
+#[cfg(any(test, feature = "native-office"))]
 fn required_i64(args: &Value, name: &str) -> Result<i64> {
     args.get(name)
         .and_then(Value::as_i64)
@@ -1231,6 +1261,7 @@ fn required_bool(args: &Value, name: &str) -> Result<bool> {
         .with_context(|| format!("missing boolean argument: {name}"))
 }
 
+#[cfg(any(test, feature = "native-office"))]
 fn required_array<'a>(args: &'a Value, name: &str) -> Result<&'a [Value]> {
     args.get(name)
         .and_then(Value::as_array)
@@ -1238,6 +1269,7 @@ fn required_array<'a>(args: &'a Value, name: &str) -> Result<&'a [Value]> {
         .with_context(|| format!("missing array argument: {name}"))
 }
 
+#[cfg(any(test, feature = "native-office"))]
 fn required_page_numbers(args: &Value, name: &str) -> Result<Vec<u32>> {
     let values = required_array(args, name)?;
     if values.len() > MAX_PDF_PAGE_NUMBERS {

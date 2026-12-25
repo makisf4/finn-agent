@@ -1,0 +1,6 @@
+(version 1)
+(deny default)
+(allow file-read* file-map-executable
+  (subpath (param "RUNTIME")) (subpath "/usr/lib") (subpath "/System/Library"))
+(allow file-read* (subpath (param "JOB")) (literal "/dev/urandom") (literal "/dev/null"))
+(allow file-write-data file-write-create file-write-unlink (subpath (param "SCRATCH")))

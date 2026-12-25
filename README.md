@@ -200,6 +200,45 @@ Check configuration without making an API call:
 cargo run --release -- --check
 ```
 
+## Model-directed files on macOS
+
+This local build lets the selected tool-capable model choose a Python
+library and write a program for each request. It uses a separate interpreter
+for the model's verification program. The Mac app can use a local provider
+or OpenRouter. The existing Mail, text, search and approval tools remain
+under host control.
+
+Install uv and the standard macOS build prerequisites, then run these
+commands from the repository root.
+
+```sh
+bash scripts/setup-file-runtime.sh
+bash scripts/build-macos.sh --app-only --model-files
+```
+
+The installer stages CPython 3.12 and hash-checked binary packages under
+`~/Library/Application Support/FinnFileRuntime-v1`. Installation requires
+network access. Model code cannot install packages. The build prints the
+verified app path. Keep the runtime on the same Mac as the app.
+
+For the CLI use `cargo build --locked --no-default-features --features model-files`.
+This removes the native Office and PDF handlers from the executable.
+The standard Cargo features retain portable native handlers for platforms
+without the macOS sandbox. The test suite also uses native libraries for its
+fixtures. The compatibility adapter in `compat/zip` supplies the old API
+requested by two document libraries using the patched zip 9 implementation.
+
+Try “Create a workbook on my Desktop named Costs.xlsx with a chart of
+January 120, February 135 and March 98.” Existing inputs require interactive
+approval. Choose a fresh output name under Desktop, Documents or Downloads.
+For the limits and trust model see [Security](SECURITY.md).
+
+Run the offline protocol check on the model-directed binary with
+`python3 scripts/check-model-files.py target/debug/finn`. The test uses a
+scripted local provider and a temporary home. After installing the runtime,
+exercise the actual macOS sandbox with
+`cargo test --locked --features model-files tools::file_worker::tests -- --include-ignored`.
+
 ## Testing
 
 On macOS, run `bash scripts/check-macos.sh` from the repository root with

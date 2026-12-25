@@ -3,7 +3,32 @@
 Finn is a single-user local desktop assistant. Model output and all content read
 from files, filenames, images, Mail, and command output are untrusted.
 
-This model applies to the `1.0.0-rc.2` macOS, Windows, Linux, and CLI code.
+## Model-directed macOS file processing
+
+The model-files build accepts untrusted Python source. A trusted bootstrap
+loads the isolated interpreter with a clean environment and applies a
+deny-by-default macOS sandbox before importing third-party packages or
+reading the request. An unavailable sandbox aborts the operation. Python
+can read runtime and system libraries, its job folder and approved input
+copies. Writes are confined to scratch space. Network access, launching
+processes and modifying originals are denied. The app and runtime must
+remain trusted. The sandbox uses a macOS-specific API and must be retested
+after OS changes.
+
+The Rust host authorizes each path, requests approval for inputs outside the
+current task, and restricts output to a new regular file in a supported
+location. A fresh worker gets a read-only candidate for model-authored checks.
+A passing check measures only what the model tested. It cannot establish
+semantic correctness or absence of active content. Treat outputs as untrusted.
+Analysis can be sent to the configured provider, including a cloud provider.
+Choose a local model for sensitive data.
+
+Each invocation accepts up to eight inputs totaling 32 MiB, one output
+up to 32 MiB and 32 KiB per diagnostic stream. Each process has 15 CPU
+seconds and a 30-second wall deadline. The parent samples resident memory
+and scratch space at 100 ms intervals with 512 MiB and 96 MiB thresholds.
+These sampled limits permit short bursts. Scratch directories are temporary.
+The local macOS build omits the native Office handlers discussed below.
 
 
 ## Enforced boundaries

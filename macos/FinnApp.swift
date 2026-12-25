@@ -682,7 +682,7 @@ func finnConfigurationMatches(_ event: [String: Any], expected: PendingProviderC
     private var activeKey = ""
     private var pendingConfiguration: PendingProviderConfiguration?
     private let engine = EngineConnection()
-    let version = Bundle.main.object(forInfoDictionaryKey: "FinnReleaseVersion") as? String ?? "1.0.0-rc.2"
+    let version = Bundle.main.object(forInfoDictionaryKey: "FinnReleaseVersion") as? String ?? "1.0.0-rc.3"
 
     init() {
         let defaults = UserDefaults.standard

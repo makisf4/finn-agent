@@ -195,6 +195,8 @@ fn tool_presentation(tool: &str) -> (StepKind, &'static str, bool) {
         "find_files" => (StepKind::Read, "Find files or folders", false),
         "find_large_files" => (StepKind::Read, "Find large files", false),
         "read_file" => (StepKind::Read, "Read a text file", false),
+        "file_analyze" => (StepKind::Read, "Analyze isolated file copies", false),
+        "file_generate" => (StepKind::Write, "Generate a new file", true),
         "artifact_read" => (StepKind::Read, "Inspect a document", false),
         "spreadsheet_preview_updates" => (StepKind::Read, "Preview spreadsheet changes", false),
         "document_preview_replace_text" => (StepKind::Read, "Preview document changes", false),
@@ -241,6 +243,7 @@ fn public_step(index: u64, tool: &str, arguments: &str, home: &Path) -> PublicSt
 fn public_artifact(tool: &str, arguments: &str, home: &Path) -> Option<PublicArtifact> {
     let args: Value = serde_json::from_str(arguments).ok()?;
     let (path_key, effect) = match tool {
+        "file_generate" => ("path", ArtifactEffect::Created),
         "write_file" | "document_create" => (
             "path",
             if args.get("overwrite").and_then(Value::as_bool) == Some(true) {

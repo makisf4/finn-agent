@@ -200,6 +200,18 @@ Check configuration without making an API call:
 cargo run --release -- --check
 ```
 
+## Testing
+
+On macOS, run `bash scripts/check-macos.sh` from the repository root with
+Rust (including rustfmt and Clippy), Python 3 and Xcode command line tools
+installed. The script runs the local checks for the engine and native app.
+
+For a full cross-platform check, open **Actions → CI → Run workflow** on
+GitHub and select the branch to test. This also runs dependency audits
+and packaging checks. Pushes and pull requests do not start CI.
+Routine Dependabot version pull requests are disabled. Review security
+alerts under **Security → Dependabot**.
+
 ## Configuration
 
 | Variable | Default | Purpose |
